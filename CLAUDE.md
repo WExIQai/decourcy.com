@@ -84,3 +84,14 @@ Interactive game pages (e.g. `/EscapeFromParis`, `/Zork`) use a CRT terminal tre
 - **Player input / echoes**: light blue accent `#5b9bd5`
 - **Scanlines**: full-screen `repeating-linear-gradient` overlay, `pointer-events-none`
 - **Mobile terminal layout**: fixed-height flex column (status bar / scrollable transcript / input bar); track `window.visualViewport` height so the input bar stays above the on-screen keyboard (plus `interactiveWidget: "resizes-content"` in the viewport export); input font ≥16px to prevent iOS focus zoom; `autoCapitalize`/`autoCorrect`/`spellCheck` off for command inputs; one-tap quick-command chips for common verbs
+
+## Themed Pages / 3D Blueprint Viewers
+
+When the user asks for a page tied to an outside brand (e.g. `/GolfPlaque`, University of Michigan colors), that page swaps the green palette for the brand's colors only — never its logos or marks. Everything else in this guide (all-caps bold headings, no photos, no cross-page nav, `FadeIn`) still applies.
+
+- **`/GolfPlaque` palette**: Michigan Blue `#00274C` page, `#001c38` panels, Maize `#FFCB05` for active states, dimensions and measured values; blueprint line blue `#a8c9f0` for edges, muted dimensions and secondary text
+- **Fonts**: Inter for UI, JetBrains Mono for readings and IDs (loaded in the route's `layout.tsx` as `--font-plaque-sans` / `--font-plaque-mono`)
+- **3D viewer**: plain three.js in a client-only engine class (`next/dynamic`, `ssr: false`), not react-three-fiber. Solids use a flat "blueprint" shader whose back faces render as hatching, so a single clipping plane produces hatched section views. Dimension lines are thin cylinders + cone arrows drawn with `depthTest: false`; labels are CSS2D elements nudged off their line in screen space
+- **Camera stations**: every measurement maps to a station (target, view direction, fit span, optional section plane, annotations) computed from the live parameters; selecting a row flies the camera there with an eased spherical path while the section plane slides in. Avoid view directions straight down ±Y — OrbitControls' roll is undefined there
+- **Layout**: app-style full-height page (viewer on top 40% on mobile, left pane on desktop; scrolling measurement panel), visual-viewport height tracking for the on-screen keyboard, inputs ≥16px on mobile
+- **3D text**: three.js typeface glyphs are generated from an OFL font (Geist, shipped with Next) — the `three` npm package no longer includes `examples/fonts`

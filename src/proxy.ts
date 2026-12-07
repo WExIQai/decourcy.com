@@ -9,6 +9,7 @@ const CANONICAL_ROUTES = [
   "CalendarPrototype",
   "EscapeFromParis",
   "GmailCleaner",
+  "GolfPlaque",
   "LeadStarLeaders",
   "QuestForRetirement",
   "StarlinkFailover",
