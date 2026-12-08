@@ -61,14 +61,41 @@ export const LOCKED_READINGS: Values = {
 // A locked reading that later evidence overturned. The entry above stays as
 // entered; the page uses the revised value, shows both, and says why.
 
-export type Revision = { value: string; reason: string };
+export type Revision = { value: string; reason: string; label?: string };
 
 export const REVISIONS: Record<string, Revision> = {
   CURVE_L: {
     value: "0",
+    label: "flat",
     reason:
       'Revised to flat. Two 3D scans of the plaque, one face-up and one face-down, show the back flat along its length within about 0.01". A 0.22" bend would put its middle about 0.16" off. The edge readings agree: they are thicker at the ends (.38") than at the middle of the sides (.35" and .36"), which a bent plate of even thickness would not be.',
   },
+  B3_SIDE: {
+    value: ".60",
+    reason:
+      'Revised from the scans. Both 3D scans put B3\'s center 0.60" from the map-side edge (0.602" and 0.608"). With 3/8", the bottom bosses would be 10.78" apart across; the scans put them 10.56" apart, close to the top pair (10.58").',
+  },
+  B4_END: {
+    value: ".56",
+    reason:
+      'Revised from the scans. Both 3D scans put B4\'s center 0.56" from the bottom edge (0.551" and 0.562"). With 3/8", B1 and B4 would be 16.75" apart along the number side; the scans put them 16.60" apart.',
+  },
+};
+
+// A computed value whose formula later evidence corrected: what it used to be, and why.
+export type FormulaRevision = { was: string; reason: string };
+
+const BOSS_HEIGHT_REVISION: FormulaRevision = {
+  was: 'front→tip − field thickness (0.720")',
+  reason:
+    'Revised from the scans. Both 3D scans put the bosses 0.57" to 0.60" above the back. The bosses sit under the lip, where the plate is edge-thick (.38"), not field-thick (.28"). Subtracting the edge thickness gives 0.620", in line with the scans.',
+};
+
+export const FORMULA_REVISIONS: Record<string, FormulaRevision> = {
+  B1_H: BOSS_HEIGHT_REVISION,
+  B2_H: BOSS_HEIGHT_REVISION,
+  B3_H: BOSS_HEIGHT_REVISION,
+  B4_H: BOSS_HEIGHT_REVISION,
 };
 
 // What the page computes from: the locked entries with the revisions applied.
