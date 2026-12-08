@@ -1,17 +1,17 @@
 // ─── PARAMETRIC PLAQUE MODEL ──────────────────────────────────
 // Builds the blueprint solid from PlaqueParams: back plate, raised lip with
-// its outer bevel, relief art (hole map, numerals, medallion), and four
-// threaded bosses with their holes and thread helixes. Coordinates follow
+// its outer bevel, relief art (hole map, numerals, medallion) traced from the
+// front 3D scan, and four threaded bosses with their holes and thread helixes. Coordinates follow
 // stations.ts: back face at z = 0, front toward +z, bosses toward −z.
 // Everything is built flat, then bent along the length when the casting has
 // a measured curve (see bendPoint in plaque.ts).
 
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
-import { TextGeometry } from "three/examples/jsm/geometries/TextGeometry.js";
 import { TessellateModifier } from "three/examples/jsm/modifiers/TessellateModifier.js";
-import type { Font } from "three/examples/jsm/loaders/FontLoader.js";
+import { writeAtlasUVs, type UVSide } from "./bronze";
 import { bendPoint, type PlaqueParams } from "./plaque";
+import RELIEF from "./relief.json";
 
 export const COLORS = {
   plate: "#0c3560",
@@ -118,40 +118,17 @@ function roundedRect(path: THREE.Path, x0: number, y0: number, x1: number, y1: n
   return path;
 }
 
-const circle = (x: number, y: number, r: number) => new THREE.Shape().absarc(x, y, r, 0, Math.PI * 2, false);
-const ellipse = (x: number, y: number, rx: number, ry: number, rot = 0) =>
-  new THREE.Shape().absellipse(x, y, rx, ry, 0, Math.PI * 2, false, rot);
-
-function ring(x: number, y: number, rOut: number, rIn: number, sy = 1) {
-  const s = new THREE.Shape().absellipse(x, y, rOut, rOut * sy, 0, Math.PI * 2, false, 0);
-  s.holes.push(new THREE.Path().absellipse(x, y, rIn, rIn * sy, 0, Math.PI * 2, true, 0));
+/** A traced outline (flat x,y pairs in thousandths of an inch) as a shape with holes. */
+type Traced = { o: number[]; h: number[][] };
+function tracedShape(t: Traced, sx: number, sy: number) {
+  const pts = (a: number[]) => {
+    const v: THREE.Vector2[] = [];
+    for (let i = 0; i < a.length; i += 2) v.push(new THREE.Vector2(a[i] * sx, a[i + 1] * sy));
+    return v;
+  };
+  const s = new THREE.Shape(pts(t.o));
+  for (const h of t.h) s.holes.push(new THREE.Path(pts(h)));
   return s;
-}
-
-/** Stadium that tapers from wTop to wBot between two centers. */
-function taperedStadium(xt: number, yt: number, wt: number, xb: number, yb: number, wb: number) {
-  const s = new THREE.Shape();
-  s.moveTo(xt - wt / 2, yt);
-  s.absarc(xt, yt, wt / 2, Math.PI, 0, true);
-  s.lineTo(xb + wb / 2, yb);
-  s.absarc(xb, yb, wb / 2, 0, Math.PI, true);
-  s.lineTo(xt - wt / 2, yt);
-  return s;
-}
-
-/** A constant-width ribbon along a smoothed polyline (the cart path). */
-function ribbon(pts: [number, number][], width: number) {
-  const curve = new THREE.CatmullRomCurve3(pts.map(([x, y]) => new THREE.Vector3(x, y, 0)));
-  const samples = curve.getSpacedPoints(80);
-  const left: THREE.Vector2[] = [];
-  const right: THREE.Vector2[] = [];
-  for (let i = 0; i < samples.length; i++) {
-    const t = curve.getTangentAt(i / (samples.length - 1));
-    const n = new THREE.Vector2(-t.y, t.x).multiplyScalar(width / 2);
-    left.push(new THREE.Vector2(samples[i].x + n.x, samples[i].y + n.y));
-    right.push(new THREE.Vector2(samples[i].x - n.x, samples[i].y - n.y));
-  }
-  return new THREE.Shape([...left, ...right.reverse()]);
 }
 
 // ─── BENDING ──────────────────────────────────────────────────
@@ -213,7 +190,7 @@ export interface PlaqueModel {
   dispose: () => void;
 }
 
-export function buildPlaque(P: PlaqueParams, font: Font, plane: THREE.Plane, hatchScale: number): PlaqueModel {
+export function buildPlaque(P: PlaqueParams, plane: THREE.Plane, hatchScale: number): PlaqueModel {
   const group = new THREE.Group();
   const parts = new Map<string, Part>();
   const helixes = new Map<string, { line: THREE.Line; mat: THREE.LineBasicMaterial }>();
@@ -228,8 +205,10 @@ export function buildPlaque(P: PlaqueParams, font: Font, plane: THREE.Plane, hat
   const tess = new TessellateModifier(MAX_EDGE, 16);
 
   // dense: a part with large flat faces that needs splitting before it can bend.
-  const addPart = (key: string, flat: THREE.BufferGeometry, color: string, edgeAngle = 28, dense = false) => {
+  // uvSide: which baked view of the casting the bronze texture takes (bronze.ts).
+  const addPart = (key: string, flat: THREE.BufferGeometry, color: string, edgeAngle = 28, dense = false, uvSide: UVSide = "auto") => {
     const mat = makeSolidMaterial(color, plane, hatchScale);
+    writeAtlasUVs(flat, P.W, P.L, tE, uvSide);
     let geom = flat;
     let edgeGeom: THREE.BufferGeometry = new THREE.EdgesGeometry(flat, edgeAngle);
     if (bent) {
@@ -281,107 +260,14 @@ export function buildPlaque(P: PlaqueParams, font: Font, plane: THREE.Plane, hat
   lip.translate(0, 0, tF);
   addPart("lip", lip, COLORS.lip, 28, true);
 
-  // ── relief art ──
-  const X = (u: number) => (u - 0.5) * P.W;
-  const Y = (v: number) => (0.5 - v) * P.L;
-  const shapes: THREE.Shape[] = [];
-
-  // Hole map: green, fairway, bunkers, trees, tee boxes, cart path.
-  shapes.push(ellipse(X(0.29), Y(0.048), 0.42, 0.5, 0.2));
-  shapes.push(taperedStadium(X(0.335), Y(0.105), 0.55, X(0.325), Y(0.39), 0.75));
-  for (const [u, v, r] of [
-    [0.245, 0.085, 0.2],
-    [0.33, 0.022, 0.15],
-    [0.372, 0.07, 0.14],
-    [0.255, 0.262, 0.32],
-    [0.232, 0.292, 0.22],
-    [0.39, 0.17, 0.12],
-    [0.395, 0.24, 0.11],
-    [0.388, 0.31, 0.12],
-  ] as const) {
-    shapes.push(circle(X(u), Y(v), r));
-  }
-  for (const [u, v, r] of [
-    [0.42, 0.06, 0.17],
-    [0.425, 0.115, 0.15],
-    [0.13, 0.52, 0.38],
-    [0.172, 0.56, 0.33],
-    [0.12, 0.6, 0.3],
-    [0.162, 0.64, 0.28],
-    [0.405, 0.58, 0.3],
-    [0.412, 0.63, 0.3],
-    [0.405, 0.68, 0.3],
-    [0.4, 0.73, 0.3],
-    [0.395, 0.78, 0.28],
-    [0.24, 0.862, 0.3],
-    [0.29, 0.876, 0.32],
-    [0.34, 0.862, 0.3],
-  ] as const) {
-    shapes.push(circle(X(u), Y(v), r));
-  }
-  for (const [u, v, w, h] of [
-    [0.3, 0.612, 0.75, 0.55],
-    [0.255, 0.69, 0.5, 0.75],
-    [0.338, 0.7, 0.5, 0.7],
-  ] as const) {
-    shapes.push(roundedRect(new THREE.Shape(), X(u) - w / 2, Y(v) - h / 2, X(u) + w / 2, Y(v) + h / 2, 0.12) as THREE.Shape);
-  }
-  shapes.push(
-    ribbon(
-      [
-        [X(0.27), Y(0.03)],
-        [X(0.255), Y(0.15)],
-        [X(0.24), Y(0.3)],
-        [X(0.222), Y(0.45)],
-        [X(0.205), Y(0.6)],
-        [X(0.19), Y(0.74)],
-        [X(0.2), Y(0.84)],
-        [X(0.232), Y(0.9)],
-        [X(0.3), Y(0.905)],
-      ],
-      0.13,
-    ),
+  // ── relief art, traced from the front 3D scan (relief.json) ──
+  // Every element stands straight off the field at the full relief height.
+  // The tracing is in inches at the measured size; it scales with the size.
+  const sx = P.W / RELIEF.size[0] / 1000;
+  const sy = P.L / RELIEF.size[1] / 1000;
+  const reliefGeoms = RELIEF.glyphs.map(
+    (t) => new THREE.ExtrudeGeometry(tracedShape(t, sx, sy), { depth: P.relief + 0.002, bevelEnabled: false }),
   );
-
-  // Medallion: double ring and a generic pin-flag glyph.
-  const mx = X(0.69);
-  const my = Y(0.69);
-  const mR = Math.min(2.3, P.W * 0.19);
-  shapes.push(ring(mx, my, mR, mR - 0.16));
-  shapes.push(ring(mx, my, mR * 0.7, mR * 0.7 - 0.1));
-  const k = mR * 0.42;
-  shapes.push(roundedRect(new THREE.Shape(), mx - 0.05, my - 0.9 * k, mx + 0.05, my + 0.95 * k, 0.02) as THREE.Shape);
-  shapes.push(
-    new THREE.Shape([
-      new THREE.Vector2(mx + 0.05, my + 0.95 * k),
-      new THREE.Vector2(mx + 0.95 * k, my + 0.62 * k),
-      new THREE.Vector2(mx + 0.05, my + 0.3 * k),
-    ]),
-  );
-  shapes.push(ring(mx, my - 0.98 * k, 0.5 * k, 0.5 * k - 0.07, 0.3));
-
-  const reliefGeoms: THREE.BufferGeometry[] = [];
-  for (const s of shapes) {
-    reliefGeoms.push(new THREE.ExtrudeGeometry(s, { depth: P.relief + 0.002, bevelEnabled: false, curveSegments: 18 }));
-  }
-
-  // Numerals: Geist (SIL OFL) outlines, scaled to cap height.
-  const text = (str: string, u: number, v: number, cap: number) => {
-    const g = new TextGeometry(str, { font, size: 1, depth: P.relief + 0.002, curveSegments: 5 });
-    g.computeBoundingBox();
-    const bb = g.boundingBox!;
-    const s = cap / (bb.max.y - bb.min.y);
-    g.scale(s, s, 1);
-    g.computeBoundingBox();
-    const b2 = g.boundingBox!;
-    g.translate(X(u) - (b2.max.x + b2.min.x) / 2, Y(v) - (b2.max.y + b2.min.y) / 2, 0);
-    reliefGeoms.push(g.index ? g.toNonIndexed() : g);
-  };
-  text("13", 0.7, 0.112, 2.0);
-  text("PAR 4", 0.525, 0.082, 0.32);
-  text("321", 0.725, 0.215, 0.62);
-  text("297", 0.725, 0.285, 0.62);
-  text("291", 0.725, 0.355, 0.62);
 
   const normalized = reliefGeoms.map((g) => {
     const ng = g.index ? g.toNonIndexed() : g;
@@ -418,7 +304,7 @@ export function buildPlaque(P: PlaqueParams, font: Font, plane: THREE.Plane, hat
     const bossGeom = new THREE.LatheGeometry(outer, 56);
     bossGeom.rotateX(Math.PI / 2);
     bossGeom.translate(b.x, b.y, 0);
-    addPart(`boss${b.n}`, bossGeom, COLORS.boss, 30);
+    addPart(`boss${b.n}`, bossGeom, COLORS.boss, 30, false, "back");
 
     const zBottom = -h + P.holeDepth;
     const inner: THREE.Vector2[] =
@@ -428,7 +314,7 @@ export function buildPlaque(P: PlaqueParams, font: Font, plane: THREE.Plane, hat
     const holeGeom = new THREE.LatheGeometry(inner, 40);
     holeGeom.rotateX(Math.PI / 2);
     holeGeom.translate(b.x, b.y, 0);
-    addPart(`hole${b.n}`, holeGeom, COLORS.hole, 30);
+    addPart(`hole${b.n}`, holeGeom, COLORS.hole, 30, false, "back");
 
     // Thread: a helix on the hole wall over the usable thread depth.
     const depth = Math.min(P.threadDepth, h + 0.0);
