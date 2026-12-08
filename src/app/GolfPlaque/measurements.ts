@@ -279,7 +279,7 @@ export const MEASUREMENTS: Measurement[] = [
     tools: ["straightedge", "mic"],
     kind: "signed",
     how: "Straightedge on the front lip, top end to bottom end. Mic the gap at the middle of the length. Positive: the front dips (concave). Negative: the front crowns and the straightedge rocks. Across the width the plaque is flat.",
-    why: "The whole plate is bent, so the back curves by the same amount the other way. On a flat pocket floor it would rest on the middle of its back with both ends lifted.",
+    why: "If the whole plate is bent, the back curves by the same amount the other way, and a flat pocket floor carries it only at the middle or the ends.",
   },
   {
     id: "OBSTRUCT",
@@ -416,7 +416,7 @@ export const DERIVED: DerivedDef[] = [
     group: "back",
     label: "Back radius · lengthwise",
     formula: "length² ÷ (8 × dip) + dip ÷ 2 + edge thickness",
-    why: "The radius a pocket floor would follow to carry the whole back.",
+    why: "The radius a pocket floor would follow to carry the whole back. Flat when the plate has no lengthwise curve.",
   },
   {
     id: "LIP_DEPTH",

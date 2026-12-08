@@ -5,8 +5,8 @@
 // all come from here.
 //
 // One reading was re-labeled after measuring: the old "back bow" entry (0)
-// became CURVE_L, the 0.22" lengthwise dip measured on the front. The plate
-// is bent along its length and flat across its width.
+// became CURVE_L, the 0.22" lengthwise dip measured on the front. It was the
+// least certain reading, and it was later revised to flat (see REVISIONS).
 
 import type { Values } from "./plaque";
 
@@ -55,4 +55,24 @@ export const LOCKED_READINGS: Values = {
   LIP_CHAMFER: "0",
   RELIEF_GAP: "0",
   WEIGHT: "40",
+};
+
+// ─── REVISIONS ────────────────────────────────────────────────
+// A locked reading that later evidence overturned. The entry above stays as
+// entered; the page uses the revised value, shows both, and says why.
+
+export type Revision = { value: string; reason: string };
+
+export const REVISIONS: Record<string, Revision> = {
+  CURVE_L: {
+    value: "0",
+    reason:
+      'Revised to flat. Two 3D scans of the plaque, one face-up and one face-down, show the back flat along its length within about 0.01". A 0.22" bend would put its middle about 0.16" off. The edge readings agree: they are thicker at the ends (.38") than at the middle of the sides (.35" and .36"), which a bent plate of even thickness would not be.',
+  },
+};
+
+// What the page computes from: the locked entries with the revisions applied.
+export const READINGS: Values = {
+  ...LOCKED_READINGS,
+  ...Object.fromEntries(Object.entries(REVISIONS).map(([id, r]) => [id, r.value])),
 };
