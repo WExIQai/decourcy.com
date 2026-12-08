@@ -1,20 +1,21 @@
 // ─── VIEWER ENGINE ────────────────────────────────────────────
 // Owns the three.js scene: renderer, orbit controls, the parametric model,
 // the section plane, dimension annotations and their HTML labels, the
-// eased camera flights between measurement stations, and the optional scan
-// cloud that can stand in for the model.
+// eased camera flights between measurement stations, the bronze dress for
+// the model (bronze.ts), the optional scan cloud that can stand in for it,
+// and the 3D downloads (exporter.ts).
 
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { CSS2DObject, CSS2DRenderer } from "three/examples/jsm/renderers/CSS2DRenderer.js";
-import { Font, FontLoader } from "three/examples/jsm/loaders/FontLoader.js";
-import glyphs from "./geist-glyphs.json";
+import { bronzeMaterial, holeMaterial, loadBronzeTextures, makeEnvironment, type BronzeStatus, type BronzeTextures } from "./bronze";
+import type { ExportKind } from "./exporter";
 import { buildPlaque, COLORS, type PlaqueModel } from "./model";
 import { bendPoint, type PlaqueParams } from "./plaque";
 import { loadScanGeometry, scanMaterial, SCAN_URL, type ScanStatus } from "./scan";
 import { getStation, type Annot, type Clip, type Station, type V3 } from "./stations";
 
-export type ViewMode = "model" | "scan";
+export type ViewMode = "model" | "bronze" | "scan";
 
 export interface LabelInfo {
   tag: string;
@@ -46,7 +47,6 @@ export class Engine {
   private camera: THREE.PerspectiveCamera;
   private controls: OrbitControls;
   private plane = new THREE.Plane(new THREE.Vector3(-1, 0, 0), 100);
-  private font: Font;
   private model: PlaqueModel | null = null;
   private annots = new THREE.Group();
   private annotDisposables: { dispose: () => void }[] = [];
@@ -71,6 +71,13 @@ export class Engine {
   private scanStatus: ScanStatus = "idle";
   private scanAbort: AbortController | null = null;
   onScanStatus: ((s: ScanStatus) => void) | null = null;
+  private bronze: { tex: BronzeTextures; env: THREE.Texture; mats: Map<string, THREE.MeshStandardMaterial> } | null = null;
+  private bronzeStatus: BronzeStatus = "idle";
+  private bronzeLoad: Promise<void> | null = null;
+  private highlights = new Set<string>();
+  private keyLight = new THREE.DirectionalLight(0xfff1dc, 1.3);
+  private disposed = false;
+  onBronzeStatus: ((s: BronzeStatus) => void) | null = null;
 
   constructor(host: HTMLElement) {
     this.host = host;
@@ -113,9 +120,13 @@ export class Engine {
       for (const els of this.labelEls.values()) for (const el of els) el.style.opacity = "1";
     });
 
-    this.font = new FontLoader().parse(glyphs as unknown as Parameters<FontLoader["parse"]>[0]);
-
     this.scene.add(this.annots, this.tagGroup);
+    // A key light that rides with the camera, up and to the left; only the
+    // bronze material uses lights.
+    this.keyLight.position.set(-0.7, 1, 0.5);
+    this.keyLight.target.position.set(0, 0, -2);
+    this.camera.add(this.keyLight, this.keyLight.target);
+    this.scene.add(this.camera);
 
     this.ro = new ResizeObserver(() => this.resize());
     this.ro.observe(host);
@@ -133,7 +144,7 @@ export class Engine {
       this.scene.remove(this.model.group);
       this.model.dispose();
     }
-    this.model = buildPlaque(p, this.font, this.plane, this.hatchScale);
+    this.model = buildPlaque(p, this.plane, this.hatchScale);
     this.scene.add(this.model.group);
     this.applyViewMode();
     this.buildTags();
@@ -145,12 +156,22 @@ export class Engine {
     if (this.params) this.goTo(id, FLIGHT_MS, true);
   }
 
-  // Model or scan. The scan loads the first time it is asked for; the model
-  // stays up until it arrives.
+  // Model, bronze or scan. Bronze textures and the scan load the first time
+  // they are asked for; the blueprint model stays up until they arrive.
   setViewMode(mode: ViewMode) {
     this.viewMode = mode;
     if (mode === "scan" && !this.scan && this.scanStatus !== "loading") void this.loadScan();
+    if (mode === "bronze") void this.ensureBronze().catch(() => {});
     this.applyViewMode();
+  }
+
+  /** The bronze-dressed solid as a GLB or USDZ file. */
+  async exportModel(kind: ExportKind): Promise<Blob> {
+    await this.ensureBronze();
+    if (!this.model || !this.bronze) throw new Error("model not ready");
+    const { exportPlaque } = await import("./exporter");
+    const meshes = [...this.model.parts.values()].map((p) => ({ key: p.key, geometry: p.mesh.geometry }));
+    return exportPlaque(meshes, this.bronze.tex, kind);
   }
 
   setLabels(labels: Record<string, LabelInfo>) {
@@ -162,7 +183,14 @@ export class Engine {
   }
 
   dispose() {
+    this.disposed = true;
     cancelAnimationFrame(this.raf);
+    if (this.bronze) {
+      for (const m of this.bronze.mats.values()) m.dispose();
+      this.bronze.tex.map.dispose();
+      this.bronze.tex.mr.dispose();
+      this.bronze.env.dispose();
+    }
     this.scanAbort?.abort();
     if (this.scan) {
       this.scan.geometry.dispose();
@@ -201,11 +229,71 @@ export class Engine {
     this.applyViewMode();
   }
 
+  // ─── BRONZE ─────────────────────────────────────────────────
+
+  private setBronzeStatus(s: BronzeStatus) {
+    this.bronzeStatus = s;
+    this.onBronzeStatus?.(s);
+  }
+
+  private ensureBronze() {
+    if (!this.bronzeLoad || this.bronzeStatus === "error") {
+      this.setBronzeStatus("loading");
+      this.bronzeLoad = loadBronzeTextures(this.renderer.capabilities.getMaxAnisotropy()).then(
+        (tex) => {
+          if (this.disposed) {
+            tex.map.dispose();
+            tex.mr.dispose();
+            return;
+          }
+          this.bronze = { tex, env: makeEnvironment(this.renderer), mats: new Map() };
+          this.setBronzeStatus("ready");
+          this.applyViewMode();
+        },
+        (e) => {
+          this.setBronzeStatus("error");
+          throw e;
+        },
+      );
+    }
+    return this.bronzeLoad;
+  }
+
+  private bronzeMat(key: string) {
+    const b = this.bronze!;
+    const shared = key.startsWith("hole") ? "hole" : key;
+    let m = b.mats.get(shared);
+    if (!m) {
+      m = shared === "hole" ? holeMaterial(b.env, this.plane) : bronzeMaterial(b.tex, b.env, this.plane);
+      b.mats.set(shared, m);
+    }
+    return m;
+  }
+
   private applyViewMode() {
     const showScan = this.viewMode === "scan" && !!this.scan;
-    if (this.model) this.model.group.visible = !showScan;
+    const showBronze = this.viewMode === "bronze" && !!this.bronze;
+    if (this.model) {
+      this.model.group.visible = !showScan;
+      for (const part of this.model.parts.values()) {
+        part.mesh.material = showBronze ? this.bronzeMat(part.key) : part.mat;
+        part.edges.visible = !showBronze;
+      }
+      for (const h of this.model.helixes.values()) h.line.visible = !showBronze;
+    }
     if (this.scan) this.scan.visible = showScan;
+    this.paintBronzeHighlights();
     this.dirty = true;
+  }
+
+  // Bronze parts under a measurement glow faintly maize, like the blueprint.
+  private paintBronzeHighlights() {
+    if (!this.bronze) return;
+    for (const [key, m] of this.bronze.mats) {
+      const hi = key !== "hole" && this.highlights.has(key);
+      m.emissive.set(COLORS.maize);
+      m.emissiveIntensity = hi ? 0.14 : 0;
+    }
   }
 
   // ─── CAMERA FLIGHTS ─────────────────────────────────────────
@@ -317,6 +405,8 @@ export class Engine {
   private setHighlights(keys: string[]) {
     if (!this.model) return;
     const on = new Set(keys);
+    this.highlights = on;
+    this.paintBronzeHighlights();
     for (const [key, part] of this.model.parts) {
       const boss = key.startsWith("hole") ? `boss${key.slice(4)}` : key;
       const hi = on.has(key) || on.has(boss);

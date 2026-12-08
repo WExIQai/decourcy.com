@@ -1,7 +1,9 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type MutableRefObject } from "react";
 import { Engine, type LabelInfo, type ViewMode } from "./engine";
+import type { BronzeStatus } from "./bronze";
+import type { ExportKind } from "./exporter";
 import type { PlaqueParams } from "./plaque";
 import type { ScanStatus } from "./scan";
 
@@ -22,32 +24,41 @@ interface Props {
   labels: Record<string, LabelInfo>;
   mode: ViewMode;
   onScanStatus: (s: ScanStatus) => void;
+  onBronzeStatus: (s: BronzeStatus) => void;
+  /** Filled with the engine's 3D export while the viewer is up. */
+  exportRef: MutableRefObject<((kind: ExportKind) => Promise<Blob>) | null>;
 }
 
-export default function PlaqueViewer({ params, stationId, stationNonce, labels, mode, onScanStatus }: Props) {
+export default function PlaqueViewer({ params, stationId, stationNonce, labels, mode, onScanStatus, onBronzeStatus, exportRef }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const engineRef = useRef<Engine | null>(null);
   const statusRef = useRef(onScanStatus);
+  const bronzeRef = useRef(onBronzeStatus);
   useEffect(() => {
     statusRef.current = onScanStatus;
-  }, [onScanStatus]);
+    bronzeRef.current = onBronzeStatus;
+  }, [onScanStatus, onBronzeStatus]);
   const [failed] = useState(() => !hasWebGL());
 
   useEffect(() => {
     const host = hostRef.current;
     if (!host || failed) return;
     try {
-      engineRef.current = new Engine(host);
-      engineRef.current.onScanStatus = (s) => statusRef.current(s);
+      const engine = new Engine(host);
+      engine.onScanStatus = (s) => statusRef.current(s);
+      engine.onBronzeStatus = (s) => bronzeRef.current(s);
+      engineRef.current = engine;
+      exportRef.current = (kind) => engine.exportModel(kind);
     } catch {
       host.textContent = "The 3D view could not start in this browser.";
       return;
     }
     return () => {
+      exportRef.current = null;
       engineRef.current?.dispose();
       engineRef.current = null;
     };
-  }, [failed]);
+  }, [failed, exportRef]);
 
   useEffect(() => {
     engineRef.current?.setLabels(labels);

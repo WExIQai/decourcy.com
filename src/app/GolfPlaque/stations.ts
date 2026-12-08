@@ -262,11 +262,10 @@ function flatStation(id: string, P: PlaqueParams): Station {
     };
   };
 
-  // Relief: section lengthwise down the stem of the "1" in 13 (Geist metrics
-  // put the stem 0.71" left of the numeral's center at a 2" cap height), with
-  // a straightedge laid lip to lip along the length.
-  const [x13, y13] = P.textCenter13;
-  const xc = x13 - 0.71;
+  // Relief: section lengthwise down the stem of the "1" in 13 (a solid part
+  // of the stem in the traced relief), with a straightedge laid lip to lip
+  // along the length.
+  const [xc, y13] = P.reliefCut;
   const reliefSection = (primary: "gap" | "h"): Station => ({
     target: [xc, y13 + 0.2, tE],
     dir: [1, -0.22, 0.42],

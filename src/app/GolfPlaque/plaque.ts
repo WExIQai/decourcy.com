@@ -182,7 +182,7 @@ export interface PlaqueParams {
   threadDepth: number;
   holeDepth: number;
   curveL: number; // front dip at mid-length (+ = front concave, back bulges); 0 = flat
-  textCenter13: [number, number];
+  reliefCut: [number, number]; // where the relief section crosses the stem of the "1" in 13
 }
 
 // ─── LENGTHWISE BEND ──────────────────────────────────────────
@@ -232,8 +232,10 @@ export const NOMINAL = {
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
 
-/** Relief layout, as fractions of plaque width (u, from map side) and length (v, from top). */
-export const RELIEF_13_UV: [number, number] = [0.7, 0.112];
+/** A solid part of the "1" stem in 13, in inches at the measured size, from the
+ *  traced relief (relief.json): the relief section cuts lengthwise here. */
+export const RELIEF_CUT: [number, number] = [1.976, 5.49];
+const RELIEF_TRACED_SIZE: [number, number] = [12.0104, 17.8646];
 
 export interface Derivation {
   num: Record<string, number | null>; // parsed inches for every length/signed reading
@@ -330,7 +332,7 @@ export function derive(values: Values): Derivation {
     threadDepth,
     holeDepth,
     curveL: clamp(num.CURVE_L ?? 0, -L * 0.06, L * 0.06),
-    textCenter13: [(RELIEF_13_UV[0] - 0.5) * W, (0.5 - RELIEF_13_UV[1]) * L],
+    reliefCut: [(RELIEF_CUT[0] * W) / RELIEF_TRACED_SIZE[0], (RELIEF_CUT[1] * L) / RELIEF_TRACED_SIZE[1]],
   };
 
   // Back radius from the front dip (sagitta over the length), moved out to the

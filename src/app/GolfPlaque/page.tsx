@@ -1,7 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FadeIn } from "@/components/FadeIn";
 import type { LabelInfo, ViewMode } from "./engine";
 import {
@@ -18,6 +18,8 @@ import {
 import { derive, displayValue, fmtIn, fmtMM, isValid, type Check } from "./plaque";
 import { FORMULA_REVISIONS, LOCKED_READINGS, MEASURED_ON, READINGS, REVISIONS } from "./readings";
 import type { ScanStatus } from "./scan";
+import type { BronzeStatus } from "./bronze";
+import type { ExportKind } from "./exporter";
 import { getStation, type Face } from "./stations";
 
 const PlaqueViewer = dynamic(() => import("./PlaqueViewer"), { ssr: false });
@@ -77,6 +79,10 @@ export default function GolfPlaquePage() {
   const [copied, setCopied] = useState(false);
   const [view, setView] = useState<ViewMode>("model");
   const [scanStatus, setScanStatus] = useState<ScanStatus>("idle");
+  const [bronzeStatus, setBronzeStatus] = useState<BronzeStatus>("idle");
+  const exportRef = useRef<((kind: ExportKind) => Promise<Blob>) | null>(null);
+  const [exporting, setExporting] = useState<ExportKind | null>(null);
+  const [exportFailed, setExportFailed] = useState(false);
 
   // Track the visual viewport (mobile browser chrome showing and hiding).
   useEffect(() => {
@@ -143,6 +149,25 @@ export default function GolfPlaquePage() {
     a.download = "golf-plaque-measurements.csv";
     a.click();
     URL.revokeObjectURL(a.href);
+  };
+
+  const downloadModel = async (kind: ExportKind) => {
+    const run = exportRef.current;
+    if (!run || exporting) return;
+    setExporting(kind);
+    setExportFailed(false);
+    try {
+      const blob = await run(kind);
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `golf-plaque-hole-13.${kind}`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    } catch {
+      setExportFailed(true);
+    } finally {
+      setExporting(null);
+    }
   };
 
   const copyJson = async () => {
@@ -242,6 +267,8 @@ export default function GolfPlaquePage() {
             labels={labels}
             mode={view}
             onScanStatus={setScanStatus}
+            onBronzeStatus={setBronzeStatus}
+            exportRef={exportRef}
           />
 
           {/* HUD: what's in focus */}
@@ -266,12 +293,13 @@ export default function GolfPlaquePage() {
             )}
           </div>
 
-          {/* Model / scan switch */}
+          {/* Model / bronze / scan switch */}
           <div className="absolute right-2 top-2 flex flex-col items-end gap-1 sm:right-4 sm:top-4">
             <div role="group" aria-label="Show" className="flex overflow-hidden rounded border border-[#a8c9f0]/35 bg-[#001c38]/80">
               {(
                 [
                   ["model", "Model"],
+                  ["bronze", "Bronze"],
                   ["scan", "Scan"],
                 ] as const
               ).map(([mode, label]) => (
@@ -279,7 +307,7 @@ export default function GolfPlaquePage() {
                   key={mode}
                   onClick={() => setView(mode)}
                   aria-pressed={view === mode}
-                  className={`px-2.5 py-1 text-[10px] font-bold uppercase tracking-[0.14em] transition ${
+                  className={`px-2 py-1 text-[10px] font-bold uppercase tracking-[0.12em] transition sm:px-2.5 sm:tracking-[0.14em] ${
                     view === mode ? "bg-[#FFCB05] text-[#00274C]" : "text-white/80 hover:text-[#FFCB05]"
                   }`}
                 >
@@ -287,6 +315,19 @@ export default function GolfPlaquePage() {
                 </button>
               ))}
             </div>
+            {view === "bronze" && (
+              <div className="pointer-events-none max-w-[200px] rounded bg-[#001c38]/85 px-1.5 py-0.5 text-right text-[9px] font-bold uppercase leading-snug tracking-[0.16em] text-[#a8c9f0]/85">
+                {bronzeStatus === "error" ? (
+                  "Bronze did not load"
+                ) : bronzeStatus === "ready" ? (
+                  <>
+                    Colors from the 3D scans<span className="hidden sm:inline"> · on the measured model</span>
+                  </>
+                ) : (
+                  "Loading bronze…"
+                )}
+              </div>
+            )}
             {view === "scan" && (
               <div className="pointer-events-none max-w-[200px] rounded bg-[#001c38]/85 px-1.5 py-0.5 text-right text-[9px] font-bold uppercase leading-snug tracking-[0.16em] text-[#a8c9f0]/85">
                 {scanStatus === "error" ? (
@@ -421,7 +462,13 @@ export default function GolfPlaquePage() {
             <div className="flex flex-wrap gap-2">
               <PanelButton onClick={exportCsv}>Export CSV</PanelButton>
               <PanelButton onClick={copyJson}>{copied ? "Copied" : "Copy JSON"}</PanelButton>
+              <PanelButton onClick={() => downloadModel("glb")}>{exporting === "glb" ? "Preparing…" : "3D model · GLB"}</PanelButton>
+              <PanelButton onClick={() => downloadModel("usdz")}>{exporting === "usdz" ? "Preparing…" : "3D model · USDZ"}</PanelButton>
             </div>
+            <p className="text-[11px] leading-snug text-white/55">
+              The 3D models carry the bronze colors at real size. Use GLB for Blender, PowerPoint and most 3D tools. Use USDZ for Keynote and iPhone.
+              {exportFailed && <span className="text-[#FFCB05]"> The 3D model could not be made. Try again.</span>}
+            </p>
             <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-[11px] text-white/55">
               <dt className="font-bold uppercase tracking-wider text-white/70">Top</dt>
               <dd>The green / &quot;13&quot; end</dd>
