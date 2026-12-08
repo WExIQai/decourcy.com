@@ -46,7 +46,7 @@ export const GROUPS: Group[] = [
   { id: "outline", title: "Outline", subtitle: "Face-down · tape · sets the pocket footprint" },
   { id: "bosses", title: "Bosses", subtitle: "Face-down, green end away from you · B1–B4 as seen from the back" },
   { id: "threads", title: "Threads", subtitle: "Thread gauge · micrometer · sets the screw spec" },
-  { id: "back", title: "Back face", subtitle: "Straightedge · paper stack · micrometer" },
+  { id: "back", title: "Curve & back", subtitle: "Straightedge · paper stack · micrometer" },
   { id: "edge", title: "Edge & thickness", subtitle: "Micrometer · sets the pocket depth" },
   { id: "front", title: "Front lip & relief", subtitle: "Tape · straightedge · micrometer" },
   { id: "extras", title: "Extras", subtitle: "Optional · useful for the stand later" },
@@ -273,13 +273,13 @@ export const MEASUREMENTS: Measurement[] = [
 
   // ── BACK ──
   {
-    id: "BOW",
+    id: "CURVE_L",
     group: "back",
-    label: "Back bow · largest gap",
+    label: "Lengthwise curve · front dip",
     tools: ["straightedge", "mic"],
-    kind: "length",
-    how: "Straightedge down the centerline of the back (between the bosses), then across, then corner to corner. Slide folded paper into the largest gap and mic the paper.",
-    why: "A bowed back rocks on a flat pocket floor.",
+    kind: "signed",
+    how: "Straightedge on the front lip, top end to bottom end. Mic the gap at the middle of the length. Positive: the front dips (concave). Negative: the front crowns and the straightedge rocks. Across the width the plaque is flat.",
+    why: "The whole plate is bent, so the back curves by the same amount the other way. On a flat pocket floor it would rest on the middle of its back with both ends lifted.",
   },
   {
     id: "OBSTRUCT",
@@ -412,6 +412,13 @@ export const DERIVED: DerivedDef[] = [
     why: "Boss height, without needing a depth gauge.",
   })),
   {
+    id: "CURVE_R",
+    group: "back",
+    label: "Back radius · lengthwise",
+    formula: "length² ÷ (8 × dip) + dip ÷ 2 + edge thickness",
+    why: "The radius a pocket floor would follow to carry the whole back.",
+  },
+  {
     id: "LIP_DEPTH",
     group: "front",
     label: "Lip depth",
@@ -433,6 +440,7 @@ export const DERIVED_AFTER: Record<string, string> = {
   B2_H: "B2_OVER",
   B3_H: "B3_OVER",
   B4_H: "B4_OVER",
+  CURVE_R: "CURVE_L",
   LIP_DEPTH: "LIP_W_END",
   RELIEF_H: "RELIEF_GAP",
 };

@@ -8,8 +8,11 @@
 //   +x → number side   +y → top (green end)   +z → out of the front face
 //   Back face at z = 0, recessed field at z = tField, lip top at z = tEdge,
 //   bosses extend toward −z.
+// Stations are laid out on the flat plate, then carried onto the bent one
+// with the same bendPoint the model uses, so every dimension stays on its
+// feature. Straightedges are the exception: they stay straight.
 
-import type { PlaqueParams } from "./plaque";
+import { bendPoint, type PlaqueParams } from "./plaque";
 
 export type V3 = [number, number, number];
 
@@ -48,6 +51,8 @@ export interface Bar {
   kind: "bar";
   min: V3;
   max: V3;
+  tilt?: number; // rotation about x through the bar's center (rad)
+  rigid?: boolean; // already placed on the bent plate: don't bend it
 }
 export type Annot = LinearDim | RadiusDim | PointLabel | CenterMark | Guide | Bar;
 
@@ -68,6 +73,7 @@ export interface Station {
   annots: Annot[];
   highlight?: string[];
   tags?: boolean;
+  bent?: boolean; // laid out on the bent plate already
 }
 
 const EPS = 0.012;
@@ -75,6 +81,39 @@ const EPS = 0.012;
 export const VIEW_IDS = ["VIEW_3D", "VIEW_FRONT", "VIEW_BACK"] as const;
 
 export function getStation(id: string, P: PlaqueParams): Station {
+  const st = flatStation(id, P);
+  if (!P.curveL || st.bent) return st;
+  const B = (p: V3): V3 => bendPoint(P, p[0], p[1], p[2]);
+  const hl = P.L / 2;
+  return {
+    ...st,
+    target: B(st.target),
+    annots: st.annots.map((a): Annot => {
+      switch (a.kind) {
+        case "linear":
+          return { ...a, a: B(a.a), b: B(a.b) };
+        case "radius":
+          return { ...a, center: B(a.center) };
+        case "point":
+        case "center":
+          return { ...a, at: B(a.at) };
+        case "guide":
+          return { ...a, pts: a.pts.map(B) };
+        case "bar": {
+          if (a.rigid) return a;
+          // Move the bar with its center and tip it to the local slope.
+          const c: V3 = [(a.min[0] + a.max[0]) / 2, (a.min[1] + a.max[1]) / 2, (a.min[2] + a.max[2]) / 2];
+          const bc = B(c);
+          const dz: V3 = [bc[0] - c[0], bc[1] - c[1], bc[2] - c[2]];
+          const shift = (p: V3): V3 => [p[0] + dz[0], p[1] + dz[1], p[2] + dz[2]];
+          return { ...a, min: shift(a.min), max: shift(a.max), tilt: Math.atan((2 * P.curveL * c[1]) / (hl * hl)) };
+        }
+      }
+    }),
+  };
+}
+
+function flatStation(id: string, P: PlaqueParams): Station {
   const hw = P.W / 2;
   const hl = P.L / 2;
   const tE = P.tEdge;
@@ -235,7 +274,7 @@ export function getStation(id: string, P: PlaqueParams): Station {
     face: "section",
     clip: { axis: "x", at: xc, keep: -1 },
     annots: [
-      { kind: "bar", min: [xc - 0.01, -hl - 0.4, tE], max: [xc + 0.07, hl + 0.4, tE + 0.3] },
+      { kind: "bar", min: [xc - 0.01, y13 + 0.2 - 1.7, tE], max: [xc + 0.07, y13 + 0.2 + 1.7, tE + 0.3] },
       {
         kind: "linear",
         id: "RELIEF_GAP",
@@ -426,18 +465,40 @@ export function getStation(id: string, P: PlaqueParams): Station {
     case "HOLE_DEPTH":
       return holeSection("hole");
 
-    // ── back face ──
-    case "BOW":
+    // ── curve & back ──
+    // Section down the number-side lip with a straightedge on it, end to end.
+    // Laid out directly on the bent plate: the straightedge stays straight.
+    case "CURVE_L":
+    case "CURVE_R": {
+      const xL = hw - c - P.lipSide / 2;
+      const top = bendPoint(P, xL, hl, tE);
+      const bot = bendPoint(P, xL, -hl, tE);
+      const mid = bendPoint(P, xL, 0, tE);
+      const dips = P.curveL >= 0;
+      const z0 = dips ? Math.max(top[2], bot[2]) : mid[2];
+      const at = dips ? mid : top;
+      const annots: Annot[] = [
+        { kind: "bar", rigid: true, min: [xL - 0.05, -hl - 0.7, z0], max: [xL + 0.05, hl + 0.7, z0 + 0.32] },
+      ];
+      if (Math.abs(z0 - at[2]) > 0.003) {
+        annots.push({ kind: "linear", id: "CURVE_L", a: at, b: [at[0], at[1], z0], muted: id !== "CURVE_L" });
+      } else if (id === "CURVE_L") {
+        annots.push({ kind: "point", id, at: mid, lead: [0, 0.6, 0.8] });
+      }
+      if (id === "CURVE_R") {
+        annots.push({ kind: "point", id, at: bendPoint(P, xL, 0, 0), lead: [0, 0.6, -0.9] });
+      }
       return {
-        target: [0, 0, -0.25],
-        dir: [1, 0.12, -0.32],
-        span: P.L * 0.95,
-        face: "back",
-        annots: [
-          { kind: "bar", min: [-0.04, -hl - 0.5, -1.1], max: [0.04, hl + 0.5, -P.bow - 0.002] },
-          { kind: "point", id, at: [0, 0, -P.bow], lead: [0, 0.8, -1.2] },
-        ],
+        target: bendPoint(P, xL, 0, tE / 2),
+        dir: [1, 0.02, 0.04],
+        span: P.L * 1.08,
+        face: "section",
+        clip: { axis: "x", at: xL, keep: -1 },
+        annots,
+        highlight: ["lip"],
+        bent: true,
       };
+    }
     case "OBSTRUCT":
       return { ...overviewBack(false), dir: [0.18, 0.22, -1], annots: [{ kind: "point", id, at: [0, 0, 0], lead: [0, 1.2, -0.6] }] };
 

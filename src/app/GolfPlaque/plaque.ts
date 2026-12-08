@@ -181,8 +181,34 @@ export interface PlaqueParams {
   pitch: number;
   threadDepth: number;
   holeDepth: number;
-  bow: number;
+  curveL: number; // front dip at mid-length (+ = front concave, back bulges); 0 = flat
   textCenter13: [number, number];
+}
+
+// ─── LENGTHWISE BEND ──────────────────────────────────────────
+// The casting is bent along its length: the front dips curveL at mid-length
+// while the ends stay put. The model is built flat (back face at z = 0) and
+// every point is then carried onto the bent plate along the local normal, so
+// thickness is kept and the bosses lean with the curve. Geometry, camera
+// stations and boss tags all go through this one function.
+
+export type Point3 = [number, number, number];
+
+export function bendPoint(P: PlaqueParams, x: number, y: number, z: number): Point3 {
+  const k = P.curveL;
+  if (!k) return [x, y, z];
+  const hl = P.L / 2;
+  const u = y / hl;
+  const d = -k * (1 - u * u); // back-face offset at this y
+  const slope = (2 * k * y) / (hl * hl); // d'(y)
+  const inv = 1 / Math.sqrt(1 + slope * slope);
+  return [x, y - z * slope * inv, d + z * inv];
+}
+
+/** Lean of the local normal from vertical at y, in radians (+ = tips toward the nearer end). */
+export function bendLean(P: PlaqueParams, y: number): number {
+  const hl = P.L / 2;
+  return Math.atan((2 * P.curveL * Math.abs(y)) / (hl * hl));
 }
 
 export const NOMINAL = {
@@ -301,11 +327,22 @@ export function derive(values: Values): Derivation {
     pitch: t.pitch,
     threadDepth,
     holeDepth,
-    bow: num.BOW ?? 0,
+    curveL: clamp(num.CURVE_L ?? 0, -L * 0.06, L * 0.06),
     textCenter13: [(RELIEF_13_UV[0] - 0.5) * W, (0.5 - RELIEF_13_UV[1]) * L],
   };
 
-  return { num, derived, thread, params, checks: crossChecks(values, num, derived, thread) };
+  // Back radius from the front dip (sagitta over the length), moved out to the
+  // back face: outward of the front when the front is concave, inward if it crowns.
+  const dip = num.CURVE_L;
+  if (dip !== null && Math.abs(dip) > 0.002) {
+    const a = Math.abs(dip);
+    const rFront = (L * L) / (8 * a) + a / 2;
+    derived.CURVE_R = rFront + Math.sign(dip) * tEdge;
+  } else {
+    derived.CURVE_R = null;
+  }
+
+  return { num, derived, thread, params, checks: crossChecks(values, num, derived, thread, params) };
 }
 
 // ─── CROSS-CHECKS ─────────────────────────────────────────────
@@ -316,6 +353,7 @@ function crossChecks(
   num: Record<string, number | null>,
   derived: Record<string, number | null>,
   thread: ThreadSpec | null,
+  P: PlaqueParams,
 ): Check[] {
   const checks: Check[] = [];
   const have = (...xs: (number | null)[]) => xs.every((x) => x !== null);
@@ -364,6 +402,30 @@ function crossChecks(
     checks.push({ id: "square", label: "Out of square", status: "pending", value: null, note: "Needs DIAG_A and DIAG_B" });
   }
 
+  if (num.CURVE_L !== null) {
+    const k = num.CURVE_L;
+    const a = Math.abs(k);
+    if (a <= 1 / 32) {
+      checks.push({ id: "curve", label: "Lengthwise curve", status: "ok", value: fmtIn(a), note: "Flat within 1/32\" along the length." });
+    } else {
+      const lean = Math.max(...P.bosses.map((b) => Math.abs(bendLean(P, b.y)))) * (180 / Math.PI);
+      const r = derived.CURVE_R;
+      const radius = r !== null ? ` (${(r / 12).toFixed(1)} ft radius)` : "";
+      checks.push({
+        id: "curve",
+        label: "Lengthwise curve",
+        status: "warn",
+        value: `${fmtIn(a)} ${k > 0 ? "dip" : "crown"}`,
+        note:
+          k > 0
+            ? `The front dips and the back bulges ${fmtIn(a)}. On a flat floor the plaque rests on the middle of its back with both ends ${fmtIn(a)} up, so a tight pocket floor has to follow the back's curve${radius}. The end bosses lean about ${lean.toFixed(1)}° outward with it.`
+            : `The front crowns and the back is hollow by ${fmtIn(a)}. On a flat floor the plaque rests on its ends with the middle ${fmtIn(a)} up, so a tight pocket floor has to follow the back's curve${radius}. The end bosses lean about ${lean.toFixed(1)}° inward with it.`,
+      });
+    }
+  } else {
+    checks.push({ id: "curve", label: "Lengthwise curve", status: "pending", value: null, note: "Needs CURVE_L" });
+  }
+
   spread(
     "thick",
     "Edge thickness spread",
@@ -391,25 +453,48 @@ function crossChecks(
     checks.push({ id: "rock", label: "Boss height spread", status: "pending", value: null, note: "Needs two boss heights (B#_OVER + T_FIELD)" });
   }
 
-  const pattern = (id: string, label: string, cc: number | null, span: number | null, a: number | null, b: number | null, needs: string) => {
+  // Edge readings place the boss bases. A lengthwise bend tilts the end bosses,
+  // so their tips sit farther apart (bulging back) or closer (hollow back).
+  const pattern = (
+    id: string,
+    label: string,
+    cc: number | null,
+    span: number | null,
+    a: number | null,
+    b: number | null,
+    pair: [number, number] | null,
+    needs: string,
+  ) => {
     if (!have(cc, span, a, b)) {
       checks.push({ id, label, status: "pending", value: null, note: `Needs ${needs}` });
       return;
     }
     const implied = span! - a! - b!;
-    const d = cc! - implied;
+    const splay = pair
+      ? pair.reduce((sum, n) => {
+          const boss = P.bosses[n - 1];
+          return sum + boss.h * Math.sin(bendLean(P, boss.y));
+        }, 0)
+      : 0;
+    const useTip = Math.abs(splay) > 0.004;
+    const tip = implied + splay;
+    const dBase = cc! - implied;
+    const d = useTip ? cc! - tip : dBase;
+    const ok = Math.abs(dBase) <= 1 / 32 || Math.abs(d) <= 1 / 32;
     checks.push({
       id,
       label,
-      status: Math.abs(d) <= 1 / 32 ? "ok" : "warn",
+      status: ok ? "ok" : "warn",
       value: fmtSigned(d),
-      note: `Edge readings imply ${fmtIn(implied)} center-to-center; measured ${fmtIn(cc!)}.${
-        Math.abs(d) > 1 / 32 ? " Re-check: trust the boss-to-boss reading." : ""
-      }`,
+      note: `${
+        useTip
+          ? `Edge readings put the boss bases ${fmtIn(implied)} apart; the curve splays the tips to ${fmtIn(tip)}.`
+          : `Edge readings imply ${fmtIn(implied)} center-to-center.`
+      } Measured ${fmtIn(cc!)}.${ok ? "" : " Trust the boss-to-boss reading for the screw pattern."}`,
     });
   };
-  pattern("pat_w", "Boss pattern · across", num.CC_W, num.W_TOP, num.B1_SIDE, num.B2_SIDE, "CC_W, W_TOP, B1_SIDE, B2_SIDE");
-  pattern("pat_l", "Boss pattern · along", num.CC_L, num.L_MAP, num.B2_END, num.B3_END, "CC_L, L_MAP, B2_END, B3_END");
+  pattern("pat_w", "Boss pattern · across", num.CC_W, num.W_TOP, num.B1_SIDE, num.B2_SIDE, null, "CC_W, W_TOP, B1_SIDE, B2_SIDE");
+  pattern("pat_l", "Boss pattern · along", num.CC_L, num.L_MAP, num.B2_END, num.B3_END, [2, 3], "CC_L, L_MAP, B2_END, B3_END");
 
   if (num.HOLE_DEPTH !== null && hs.length) {
     const minH = Math.min(...hs);
@@ -453,13 +538,22 @@ function crossChecks(
 
   const thick = list("T_TOP", "T_NUM", "T_BOT", "T_MAP");
   if (thick.length && hs.length) {
-    const env = Math.max(...thick) + Math.max(...hs);
+    // What the bend adds: compare the bent model's front-to-tip depth with the flat one.
+    const hw = P.W / 2;
+    const hl = P.L / 2;
+    const front = [-hl, 0, hl].flatMap((y) => [-hw, 0, hw].map((x) => bendPoint(P, x, y, P.tEdge)[2]));
+    const low = [
+      ...P.bosses.map((b) => bendPoint(P, b.x, b.y, -b.h)[2]),
+      ...[-hl, 0, hl].map((y) => bendPoint(P, 0, y, 0)[2]),
+    ];
+    const extra = Math.max(0, Math.max(...front) - Math.min(...low) - (P.tEdge + Math.max(...P.bosses.map((b) => b.h))));
+    const env = Math.max(...thick) + Math.max(...hs) + extra;
     checks.push({
       id: "envelope",
       label: "Overall depth incl. bosses",
       status: "info",
       value: fmtIn(env),
-      note: "Thickest edge plus tallest boss.",
+      note: extra > 0.001 ? `Thickest edge plus tallest boss, plus ${fmtIn(extra)} from the curve.` : "Thickest edge plus tallest boss.",
     });
   } else {
     checks.push({ id: "envelope", label: "Overall depth incl. bosses", status: "pending", value: null, note: "Needs an edge thickness and a boss height" });

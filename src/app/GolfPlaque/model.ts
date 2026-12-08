@@ -3,12 +3,15 @@
 // its outer bevel, relief art (hole map, numerals, medallion), and four
 // threaded bosses with their holes and thread helixes. Coordinates follow
 // stations.ts: back face at z = 0, front toward +z, bosses toward −z.
+// Everything is built flat, then bent along the length when the casting has
+// a measured curve (see bendPoint in plaque.ts).
 
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { TextGeometry } from "three/examples/jsm/geometries/TextGeometry.js";
+import { TessellateModifier } from "three/examples/jsm/modifiers/TessellateModifier.js";
 import type { Font } from "three/examples/jsm/loaders/FontLoader.js";
-import type { PlaqueParams } from "./plaque";
+import { bendPoint, type PlaqueParams } from "./plaque";
 
 export const COLORS = {
   plate: "#0c3560",
@@ -151,6 +154,48 @@ function ribbon(pts: [number, number][], width: number) {
   return new THREE.Shape([...left, ...right.reverse()]);
 }
 
+// ─── BENDING ──────────────────────────────────────────────────
+// Large flat faces are a couple of triangles each, which can't follow a curve,
+// so plate, lip and relief are split into short triangles before bending.
+// Edges come from the flat geometry (so the split doesn't draw new lines),
+// cut into short segments, and bent the same way. Normals keep their flat
+// values: the steepest lean is under 3°, too little to show in the shading.
+
+const MAX_EDGE = 0.6; // inches: the chord sag at this length is well under 0.001"
+
+function bendGeometry(geom: THREE.BufferGeometry, P: PlaqueParams) {
+  const pos = geom.getAttribute("position") as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    const [x, y, z] = bendPoint(P, pos.getX(i), pos.getY(i), pos.getZ(i));
+    pos.setXYZ(i, x, y, z);
+  }
+  pos.needsUpdate = true;
+  geom.computeBoundingBox();
+  geom.computeBoundingSphere();
+}
+
+function splitSegments(lines: THREE.BufferGeometry, maxLen: number) {
+  const src = lines.getAttribute("position") as THREE.BufferAttribute;
+  const out: number[] = [];
+  const a = new THREE.Vector3();
+  const b = new THREE.Vector3();
+  const p = new THREE.Vector3();
+  const q = new THREE.Vector3();
+  for (let i = 0; i < src.count; i += 2) {
+    a.fromBufferAttribute(src, i);
+    b.fromBufferAttribute(src, i + 1);
+    const n = Math.max(1, Math.ceil(a.distanceTo(b) / maxLen));
+    for (let j = 0; j < n; j++) {
+      p.lerpVectors(a, b, j / n);
+      q.lerpVectors(a, b, (j + 1) / n);
+      out.push(p.x, p.y, p.z, q.x, q.y, q.z);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute(out, 3));
+  return g;
+}
+
 // ─── BUILD ────────────────────────────────────────────────────
 
 export interface Part {
@@ -179,11 +224,26 @@ export function buildPlaque(P: PlaqueParams, font: Font, plane: THREE.Plane, hat
   const tF = P.tField;
   const tE = P.tEdge;
   const c = P.chamfer;
+  const bent = Math.abs(P.curveL) > 1e-4;
+  const tess = new TessellateModifier(MAX_EDGE, 16);
 
-  const addPart = (key: string, geom: THREE.BufferGeometry, color: string, edgeAngle = 28) => {
+  // dense: a part with large flat faces that needs splitting before it can bend.
+  const addPart = (key: string, flat: THREE.BufferGeometry, color: string, edgeAngle = 28, dense = false) => {
     const mat = makeSolidMaterial(color, plane, hatchScale);
+    let geom = flat;
+    let edgeGeom: THREE.BufferGeometry = new THREE.EdgesGeometry(flat, edgeAngle);
+    if (bent) {
+      if (dense) {
+        geom = tess.modify(flat);
+        flat.dispose();
+      }
+      bendGeometry(geom, P);
+      const split = splitSegments(edgeGeom, MAX_EDGE);
+      edgeGeom.dispose();
+      edgeGeom = split;
+      bendGeometry(edgeGeom, P);
+    }
     const mesh = new THREE.Mesh(geom, mat);
-    const edgeGeom = new THREE.EdgesGeometry(geom, edgeAngle);
     const edgeMat = new THREE.LineBasicMaterial({
       color: COLORS.edge,
       transparent: true,
@@ -199,7 +259,7 @@ export function buildPlaque(P: PlaqueParams, font: Font, plane: THREE.Plane, hat
   // ── plate: back face → recessed field ──
   const outline = roundedRect(new THREE.Shape(), -hw, -hl, hw, hl, P.r) as THREE.Shape;
   const plate = new THREE.ExtrudeGeometry(outline, { depth: tF, bevelEnabled: false, curveSegments: 10 });
-  addPart("plate", plate, COLORS.plate);
+  addPart("plate", plate, COLORS.plate, 28, true);
 
   // ── lip: raised border, chamfered on both top edges ──
   // Flat top width = lip width; the base is one chamfer wider on each side.
@@ -219,7 +279,7 @@ export function buildPlaque(P: PlaqueParams, font: Font, plane: THREE.Plane, hat
     curveSegments: 10,
   });
   lip.translate(0, 0, tF);
-  addPart("lip", lip, COLORS.lip);
+  addPart("lip", lip, COLORS.lip, 28, true);
 
   // ── relief art ──
   const X = (u: number) => (u - 0.5) * P.W;
@@ -335,7 +395,7 @@ export function buildPlaque(P: PlaqueParams, font: Font, plane: THREE.Plane, hat
   // Sink the relief a hair so its underside hides inside the plate.
   relief.translate(0, 0, tF - 0.002);
   reliefGeoms.forEach((g) => g.dispose());
-  addPart("relief", relief, COLORS.relief, 35);
+  addPart("relief", relief, COLORS.relief, 35, true);
 
   // ── bosses: lathe-turned, with tapped holes and thread helixes ──
   const rTip = P.dTip / 2;
@@ -378,7 +438,7 @@ export function buildPlaque(P: PlaqueParams, font: Font, plane: THREE.Plane, hat
     for (let i = 0; i <= steps; i++) {
       const t = (i / steps) * turns;
       const a = t * Math.PI * 2;
-      pts.push(new THREE.Vector3(b.x + Math.cos(a) * holeR * 0.985, b.y + Math.sin(a) * holeR * 0.985, -h + t * P.pitch));
+      pts.push(new THREE.Vector3(...bendPoint(P, b.x + Math.cos(a) * holeR * 0.985, b.y + Math.sin(a) * holeR * 0.985, -h + t * P.pitch)));
     }
     const hg = new THREE.BufferGeometry().setFromPoints(pts);
     const hm = new THREE.LineBasicMaterial({ color: COLORS.edge, transparent: true, opacity: 0.55, clippingPlanes: [plane] });

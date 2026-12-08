@@ -1,7 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { FadeIn } from "@/components/FadeIn";
 import type { LabelInfo } from "./engine";
 import {
@@ -15,65 +15,18 @@ import {
   type DerivedDef,
   type Measurement,
 } from "./measurements";
-import { derive, displayValue, fmtIn, fmtMM, isValid, type Check, type PlaqueParams, type Values } from "./plaque";
+import { derive, displayValue, fmtIn, fmtMM, isValid, type Check } from "./plaque";
+import { LOCKED_READINGS, MEASURED_ON } from "./readings";
 import { getStation, type Face } from "./stations";
 
 const PlaqueViewer = dynamic(() => import("./PlaqueViewer"), { ssr: false });
 
 const MAIZE = "#FFCB05";
 
-// ─── SAVED READINGS ───────────────────────────────────────────
-// Readings live in localStorage on this device. A tiny external store keeps
-// the server render (no readings) and the client render in sync on hydration.
-
-const STORE_KEY = "golfplaque.measurements.v1";
-const EMPTY = "{}";
-const listeners = new Set<() => void>();
-let memory: string | null = null;
-
-function readStore(): string {
-  if (memory === null) {
-    try {
-      memory = localStorage.getItem(STORE_KEY) ?? EMPTY;
-    } catch {
-      memory = EMPTY;
-    }
-  }
-  return memory;
-}
-
-function writeStore(values: Values) {
-  memory = JSON.stringify(values);
-  try {
-    localStorage.setItem(STORE_KEY, memory);
-  } catch {
-    /* storage full or blocked: keep the in-memory copy */
-  }
-  listeners.forEach((l) => l());
-}
-
-function subscribeStore(cb: () => void) {
-  listeners.add(cb);
-  const onStorage = (e: StorageEvent) => {
-    if (e.key !== STORE_KEY) return;
-    memory = e.newValue ?? EMPTY;
-    cb();
-  };
-  window.addEventListener("storage", onStorage);
-  return () => {
-    listeners.delete(cb);
-    window.removeEventListener("storage", onStorage);
-  };
-}
-
-function parseStore(raw: string): Values {
-  try {
-    const v = JSON.parse(raw);
-    return v && typeof v === "object" ? (v as Values) : {};
-  } catch {
-    return {};
-  }
-}
+// The readings are final (see readings.ts): everything below is computed once.
+const values = LOCKED_READINGS;
+const derivation = derive(values);
+const params = derivation.params;
 
 const FACE_LABEL: Record<Face, string> = {
   front: "Front view",
@@ -93,25 +46,15 @@ function rowsFor(groupId: string): Row[] {
   return rows;
 }
 
-function inputModeFor(m: Measurement): "text" | "decimal" | "numeric" {
-  if (m.kind === "count") return "numeric";
-  if (m.kind === "weight") return "decimal";
-  if (m.kind === "length" && m.tools.every((t) => t === "mic")) return "decimal";
-  return "text";
-}
-
 // ─── PAGE ─────────────────────────────────────────────────────
 
 export default function GolfPlaquePage() {
-  const stored = useSyncExternalStore(subscribeStore, readStore, () => EMPTY);
-  const values = useMemo(() => parseStore(stored), [stored]);
   const [active, setActive] = useState<string>("VIEW_3D");
   const [nonce, setNonce] = useState(0);
   const [viewportH, setViewportH] = useState<number | null>(null);
   const [copied, setCopied] = useState(false);
-  const inputRefs = useRef(new Map<string, HTMLInputElement>());
 
-  // Keep the layout above the on-screen keyboard (iOS / Android).
+  // Track the visual viewport (mobile browser chrome showing and hiding).
   useEffect(() => {
     const vv = window.visualViewport;
     if (!vv) return;
@@ -122,16 +65,6 @@ export default function GolfPlaquePage() {
     vv.addEventListener("resize", onResize);
     return () => vv.removeEventListener("resize", onResize);
   }, []);
-
-  const derivation = useMemo(() => derive(values), [values]);
-
-  // Geometry rebuilds trail typing slightly; labels update on every keystroke.
-  const [params, setParams] = useState<PlaqueParams>(derivation.params);
-  useEffect(() => {
-    const next = derivation.params;
-    const t = setTimeout(() => setParams((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next)), 260);
-    return () => clearTimeout(t);
-  }, [derivation.params]);
 
   const labels = useMemo(() => {
     const out: Record<string, LabelInfo> = {};
@@ -145,7 +78,7 @@ export default function GolfPlaquePage() {
       out[d.id] = { tag: d.id, value: v === null ? null : fmtIn(v) };
     }
     return out;
-  }, [values, derivation.derived]);
+  }, []);
 
   const required = MEASUREMENTS.filter((m) => !m.optional);
   const doneRequired = required.filter((m) => isValid(m.id, values[m.id])).length;
@@ -154,34 +87,6 @@ export default function GolfPlaquePage() {
     setActive(id);
     setNonce((n) => n + 1);
   }, []);
-
-  const focusMeasurement = useCallback(
-    (id: string) => {
-      const el = inputRefs.current.get(id);
-      if (el) {
-        el.focus({ preventScroll: true });
-        el.scrollIntoView({ block: "center", behavior: "smooth" });
-      }
-      select(id);
-    },
-    [select],
-  );
-
-  const nextBlank = () => {
-    const start = Math.max(0, MEASUREMENTS.findIndex((m) => m.id === active));
-    const order = [...MEASUREMENTS.slice(start + 1), ...MEASUREMENTS.slice(0, start + 1)];
-    const next = order.find((m) => !m.optional && !isValid(m.id, values[m.id]));
-    if (next) focusMeasurement(next.id);
-  };
-
-  const onEnter = (id: string) => {
-    const i = MEASUREMENTS.findIndex((m) => m.id === id);
-    const next = MEASUREMENTS[i + 1];
-    if (next) focusMeasurement(next.id);
-    else inputRefs.current.get(id)?.blur();
-  };
-
-  const setValue = (id: string, raw: string) => writeStore({ ...parseStore(readStore()), [id]: raw });
 
   const exportCsv = () => {
     const esc = (s: string) => `"${s.replace(/"/g, '""')}"`;
@@ -219,6 +124,7 @@ export default function GolfPlaquePage() {
   const copyJson = async () => {
     const payload = {
       plaque: "Tee marker, hole 13 (cast bronze)",
+      measured: MEASURED_ON,
       units: "inches",
       readings: Object.fromEntries(MEASUREMENTS.map((m) => [m.id, { entered: values[m.id] ?? null, inches: derivation.num[m.id] ?? null }])),
       computed: derivation.derived,
@@ -233,11 +139,7 @@ export default function GolfPlaquePage() {
     }
   };
 
-  const clearAll = () => {
-    if (window.confirm("Clear every measurement saved on this device?")) writeStore({});
-  };
-
-  const station = useMemo(() => getStation(active, params), [active, params]);
+  const station = useMemo(() => getStation(active, params), [active]);
   const activeM = MEASUREMENT_BY_ID.get(active);
   const activeD = DERIVED_BY_ID.get(active);
   const activeValue = labels[active]?.value ?? null;
@@ -266,12 +168,16 @@ export default function GolfPlaquePage() {
             </div>
             <div className="text-[9px] font-bold uppercase tracking-[0.2em] text-white/45">Measured</div>
           </div>
-          <button
-            onClick={nextBlank}
-            className="rounded border border-[#FFCB05]/70 bg-[#FFCB05] px-2.5 py-1.5 text-[10px] font-bold uppercase tracking-[0.14em] text-[#00274C] transition hover:bg-[#ffd84a] sm:px-3"
+          <div
+            title={`Final readings, ${MEASURED_ON}`}
+            className="flex items-center gap-1.5 rounded border border-[#FFCB05]/70 bg-[#FFCB05] px-2.5 py-1.5 text-[10px] font-bold uppercase tracking-[0.14em] text-[#00274C] sm:px-3"
           >
-            Next blank
-          </button>
+            <svg viewBox="0 0 12 14" className="h-3 w-2.5" aria-hidden="true">
+              <rect x="1" y="6" width="10" height="7.5" rx="1" fill="currentColor" />
+              <path d="M3.2 6V4.2a2.8 2.8 0 0 1 5.6 0V6" fill="none" stroke="currentColor" strokeWidth="1.6" />
+            </svg>
+            Locked
+          </div>
         </div>
       </header>
       <div className="h-[3px] flex-none bg-[#001c38]">
@@ -373,13 +279,12 @@ export default function GolfPlaquePage() {
         <aside className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-[#001c38] lg:w-[460px] lg:flex-none">
           <FadeIn className="border-b border-[#a8c9f0]/15 px-4 py-4">
             <p className="text-[13px] leading-relaxed text-white/75">
-              Every reading needed to cut a tight-fit pocket for the back of this plaque. Tap a row and the model flies to
-              that spot. Blank rows are not measured yet; until you fill them in, the model uses the rough 12&quot; × 18&quot; × 1&quot;
-              sizing.
+              Every reading needed to cut a tight-fit pocket for the back of this plaque, as measured. Tap a row and the
+              model flies to that spot.
             </p>
             <p className="mt-2 text-[11px] leading-relaxed text-white/50">
-              Type <Mono>11 15/16</Mono>, <Mono>11.9375</Mono> or <Mono>302 mm</Mono>. Enter jumps to the next reading. Saved
-              on this device as you type.
+              Final readings, {MEASURED_ON}, locked as entered. The plate is bent along its length (the front dips{" "}
+              <Mono>0.22&quot;</Mono> at the middle), and the model is bent to match.
             </p>
           </FadeIn>
 
@@ -408,12 +313,6 @@ export default function GolfPlaquePage() {
                         inches={derivation.num[row.m.id] ?? null}
                         active={active === row.m.id}
                         onSelect={() => select(row.m.id)}
-                        onChange={(raw) => setValue(row.m.id, raw)}
-                        onEnter={() => onEnter(row.m.id)}
-                        inputRef={(el) => {
-                          if (el) inputRefs.current.set(row.m.id, el);
-                          else inputRefs.current.delete(row.m.id);
-                        }}
                       />
                     ) : (
                       <DerivedRow
@@ -446,9 +345,6 @@ export default function GolfPlaquePage() {
             <div className="flex flex-wrap gap-2">
               <PanelButton onClick={exportCsv}>Export CSV</PanelButton>
               <PanelButton onClick={copyJson}>{copied ? "Copied" : "Copy JSON"}</PanelButton>
-              <PanelButton onClick={clearAll} danger>
-                Clear all
-              </PanelButton>
             </div>
             <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-[11px] text-white/55">
               <dt className="font-bold uppercase tracking-wider text-white/70">Top</dt>
@@ -494,18 +390,12 @@ function MeasurementRow({
   inches,
   active,
   onSelect,
-  onChange,
-  onEnter,
-  inputRef,
 }: {
   m: Measurement;
   raw: string;
   inches: number | null;
   active: boolean;
   onSelect: () => void;
-  onChange: (raw: string) => void;
-  onEnter: () => void;
-  inputRef: (el: HTMLInputElement | null) => void;
 }) {
   const shown = displayValue(m.id, raw);
   const invalid = raw.trim() !== "" && shown === null;
@@ -528,29 +418,14 @@ function MeasurementRow({
         )}
       </div>
       <div className="mt-2 flex items-center gap-2 pl-[18px]">
-        <input
-          ref={inputRef}
-          value={raw}
-          onChange={(e) => onChange(e.target.value)}
-          onFocus={onSelect}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") {
-              e.preventDefault();
-              onEnter();
-            }
-          }}
-          placeholder={m.placeholder ?? "— — —"}
-          inputMode={inputModeFor(m)}
-          enterKeyHint="next"
-          autoCapitalize="off"
-          autoCorrect="off"
-          autoComplete="off"
-          spellCheck={false}
-          aria-label={`${m.id} ${m.label}`}
-          className={`w-full min-w-0 flex-1 rounded border bg-[#00172e] px-2.5 py-1.5 font-[family-name:var(--font-plaque-mono)] text-base text-white outline-none transition placeholder:text-white/25 sm:text-sm ${
-            invalid ? "border-[#ff8a7a]/70" : active ? "border-[#FFCB05]/70" : "border-[#a8c9f0]/20 focus:border-[#FFCB05]/70"
+        <div
+          aria-label={`${m.id} ${m.label}: ${raw || "not recorded"}`}
+          className={`min-w-0 flex-1 truncate rounded border bg-[#00172e] px-2.5 py-1.5 font-[family-name:var(--font-plaque-mono)] text-sm text-white ${
+            invalid ? "border-[#ff8a7a]/70" : active ? "border-[#FFCB05]/70" : "border-[#a8c9f0]/20"
           }`}
-        />
+        >
+          {raw || <span className="text-white/25">— — —</span>}
+        </div>
         <div className="w-[104px] flex-none text-right font-[family-name:var(--font-plaque-mono)] text-[11px] leading-tight">
           {invalid ? (
             <span className="text-[#ff8a7a]">Can&apos;t read</span>
@@ -644,15 +519,11 @@ function CheckRow({ c }: { c: Check }) {
   );
 }
 
-function PanelButton({ children, onClick, danger }: { children: React.ReactNode; onClick: () => void; danger?: boolean }) {
+function PanelButton({ children, onClick }: { children: React.ReactNode; onClick: () => void }) {
   return (
     <button
       onClick={onClick}
-      className={`rounded border px-3 py-1.5 text-[10px] font-bold uppercase tracking-[0.16em] transition ${
-        danger
-          ? "border-[#ff8a7a]/40 text-[#ff8a7a]/80 hover:border-[#ff8a7a]"
-          : "border-[#a8c9f0]/35 text-white/80 hover:border-[#FFCB05]/70 hover:text-[#FFCB05]"
-      }`}
+      className="rounded border border-[#a8c9f0]/35 px-3 py-1.5 text-[10px] font-bold uppercase tracking-[0.16em] text-white/80 transition hover:border-[#FFCB05]/70 hover:text-[#FFCB05]"
     >
       {children}
     </button>
