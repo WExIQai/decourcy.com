@@ -9,7 +9,7 @@ import { CSS2DObject, CSS2DRenderer } from "three/examples/jsm/renderers/CSS2DRe
 import { Font, FontLoader } from "three/examples/jsm/loaders/FontLoader.js";
 import glyphs from "./geist-glyphs.json";
 import { buildPlaque, COLORS, type PlaqueModel } from "./model";
-import type { PlaqueParams } from "./plaque";
+import { bendPoint, type PlaqueParams } from "./plaque";
 import { getStation, type Annot, type Clip, type Station, type V3 } from "./stations";
 
 export interface LabelInfo {
@@ -287,7 +287,8 @@ export class Engine {
 
   private buildTags() {
     this.clearTags();
-    for (const b of this.params!.bosses) {
+    const P = this.params!;
+    for (const b of P.bosses) {
       const el = document.createElement("div");
       el.textContent = `B${b.n}`;
       Object.assign(el.style, {
@@ -300,7 +301,7 @@ export class Engine {
         boxShadow: "0 0 0 2px rgba(0,39,76,0.85)",
       } satisfies Partial<CSSStyleDeclaration>);
       const obj = new CSS2DObject(el);
-      obj.position.set(b.x, b.y, -b.h - 0.28);
+      obj.position.set(...bendPoint(P, b.x, b.y, -b.h - 0.28));
       this.tagGroup.add(obj);
     }
   }
@@ -504,6 +505,7 @@ export class Engine {
         this.annotMats.push({ mat: m, base: 0.22 });
         const mesh = new THREE.Mesh(g, m);
         mesh.position.copy(min).add(max).multiplyScalar(0.5);
+        mesh.rotation.x = a.tilt ?? 0;
         mesh.renderOrder = 5;
         const eg = new THREE.EdgesGeometry(g);
         const em = new THREE.LineBasicMaterial({ color: "#e6f0ff", transparent: true, opacity: 0.9 * this.fade });
@@ -511,6 +513,7 @@ export class Engine {
         this.annotMats.push({ mat: em, base: 0.9 });
         const edges = new THREE.LineSegments(eg, em);
         edges.position.copy(mesh.position);
+        edges.rotation.x = mesh.rotation.x;
         this.annots.add(mesh, edges);
         break;
       }
