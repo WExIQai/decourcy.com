@@ -3,7 +3,7 @@
 import dynamic from "next/dynamic";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { FadeIn } from "@/components/FadeIn";
-import type { LabelInfo } from "./engine";
+import type { LabelInfo, ViewMode } from "./engine";
 import {
   DERIVED,
   DERIVED_AFTER,
@@ -17,6 +17,7 @@ import {
 } from "./measurements";
 import { derive, displayValue, fmtIn, fmtMM, isValid, type Check } from "./plaque";
 import { FORMULA_REVISIONS, LOCKED_READINGS, MEASURED_ON, READINGS, REVISIONS } from "./readings";
+import type { ScanStatus } from "./scan";
 import { getStation, type Face } from "./stations";
 
 const PlaqueViewer = dynamic(() => import("./PlaqueViewer"), { ssr: false });
@@ -74,6 +75,8 @@ export default function GolfPlaquePage() {
   const [nonce, setNonce] = useState(0);
   const [viewportH, setViewportH] = useState<number | null>(null);
   const [copied, setCopied] = useState(false);
+  const [view, setView] = useState<ViewMode>("model");
+  const [scanStatus, setScanStatus] = useState<ScanStatus>("idle");
 
   // Track the visual viewport (mobile browser chrome showing and hiding).
   useEffect(() => {
@@ -232,7 +235,14 @@ export default function GolfPlaquePage() {
             backgroundSize: "100% 100%, 120px 120px, 120px 120px, 24px 24px, 24px 24px",
           }}
         >
-          <PlaqueViewer params={params} stationId={active} stationNonce={nonce} labels={labels} />
+          <PlaqueViewer
+            params={params}
+            stationId={active}
+            stationNonce={nonce}
+            labels={labels}
+            mode={view}
+            onScanStatus={setScanStatus}
+          />
 
           {/* HUD: what's in focus */}
           <div className="pointer-events-none absolute left-2 top-2 max-w-[78%] sm:left-4 sm:top-4">
@@ -256,8 +266,43 @@ export default function GolfPlaquePage() {
             )}
           </div>
 
-          <div className="pointer-events-none absolute right-3 top-3 hidden text-[9px] font-bold uppercase tracking-[0.2em] text-white/35 sm:block">
-            Drag to orbit · Scroll to zoom · Right-drag to pan
+          {/* Model / scan switch */}
+          <div className="absolute right-2 top-2 flex flex-col items-end gap-1 sm:right-4 sm:top-4">
+            <div role="group" aria-label="Show" className="flex overflow-hidden rounded border border-[#a8c9f0]/35 bg-[#001c38]/80">
+              {(
+                [
+                  ["model", "Model"],
+                  ["scan", "Scan"],
+                ] as const
+              ).map(([mode, label]) => (
+                <button
+                  key={mode}
+                  onClick={() => setView(mode)}
+                  aria-pressed={view === mode}
+                  className={`px-2.5 py-1 text-[10px] font-bold uppercase tracking-[0.14em] transition ${
+                    view === mode ? "bg-[#FFCB05] text-[#00274C]" : "text-white/80 hover:text-[#FFCB05]"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            {view === "scan" && (
+              <div className="pointer-events-none max-w-[200px] rounded bg-[#001c38]/85 px-1.5 py-0.5 text-right text-[9px] font-bold uppercase leading-snug tracking-[0.16em] text-[#a8c9f0]/85">
+                {scanStatus === "error" ? (
+                  "Scan did not load"
+                ) : scanStatus === "ready" ? (
+                  <>
+                    Phone 3D scan<span className="hidden sm:inline"> · sized to the measured length and width</span>
+                  </>
+                ) : (
+                  "Loading scan…"
+                )}
+              </div>
+            )}
+            <div className="pointer-events-none hidden text-[9px] font-bold uppercase tracking-[0.2em] text-white/35 lg:block">
+              Drag to orbit · Scroll to zoom · Right-drag to pan
+            </div>
           </div>
 
           {/* View buttons */}

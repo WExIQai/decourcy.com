@@ -1,7 +1,8 @@
 // ─── VIEWER ENGINE ────────────────────────────────────────────
 // Owns the three.js scene: renderer, orbit controls, the parametric model,
-// the section plane, dimension annotations and their HTML labels, and the
-// eased camera flights between measurement stations.
+// the section plane, dimension annotations and their HTML labels, the
+// eased camera flights between measurement stations, and the optional scan
+// cloud that can stand in for the model.
 
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
@@ -10,7 +11,10 @@ import { Font, FontLoader } from "three/examples/jsm/loaders/FontLoader.js";
 import glyphs from "./geist-glyphs.json";
 import { buildPlaque, COLORS, type PlaqueModel } from "./model";
 import { bendPoint, type PlaqueParams } from "./plaque";
+import { loadScanGeometry, scanMaterial, SCAN_URL, type ScanStatus } from "./scan";
 import { getStation, type Annot, type Clip, type Station, type V3 } from "./stations";
+
+export type ViewMode = "model" | "scan";
 
 export interface LabelInfo {
   tag: string;
@@ -62,6 +66,11 @@ export class Engine {
   private raf = 0;
   private ro: ResizeObserver;
   private hatchScale: number;
+  private scan: THREE.Points | null = null;
+  private viewMode: ViewMode = "model";
+  private scanStatus: ScanStatus = "idle";
+  private scanAbort: AbortController | null = null;
+  onScanStatus: ((s: ScanStatus) => void) | null = null;
 
   constructor(host: HTMLElement) {
     this.host = host;
@@ -126,6 +135,7 @@ export class Engine {
     }
     this.model = buildPlaque(p, this.font, this.plane, this.hatchScale);
     this.scene.add(this.model.group);
+    this.applyViewMode();
     this.buildTags();
     this.goTo(this.stationId, first ? 0 : REAIM_MS, false);
   }
@@ -133,6 +143,14 @@ export class Engine {
   setStation(id: string) {
     this.stationId = id;
     if (this.params) this.goTo(id, FLIGHT_MS, true);
+  }
+
+  // Model or scan. The scan loads the first time it is asked for; the model
+  // stays up until it arrives.
+  setViewMode(mode: ViewMode) {
+    this.viewMode = mode;
+    if (mode === "scan" && !this.scan && this.scanStatus !== "loading") void this.loadScan();
+    this.applyViewMode();
   }
 
   setLabels(labels: Record<string, LabelInfo>) {
@@ -145,6 +163,11 @@ export class Engine {
 
   dispose() {
     cancelAnimationFrame(this.raf);
+    this.scanAbort?.abort();
+    if (this.scan) {
+      this.scan.geometry.dispose();
+      (this.scan.material as THREE.Material).dispose();
+    }
     this.ro.disconnect();
     this.controls.dispose();
     this.clearAnnots();
@@ -153,6 +176,36 @@ export class Engine {
     this.renderer.dispose();
     this.renderer.domElement.remove();
     this.labelRenderer.domElement.remove();
+  }
+
+  // ─── SCAN ───────────────────────────────────────────────────
+
+  private setScanStatus(s: ScanStatus) {
+    this.scanStatus = s;
+    this.onScanStatus?.(s);
+  }
+
+  private async loadScan() {
+    this.setScanStatus("loading");
+    this.scanAbort = new AbortController();
+    try {
+      const geom = await loadScanGeometry(SCAN_URL, this.scanAbort.signal);
+      this.scan = new THREE.Points(geom, scanMaterial(this.plane, 1.6 * this.hatchScale));
+      this.scan.frustumCulled = false;
+      this.scene.add(this.scan);
+      this.setScanStatus("ready");
+    } catch (e) {
+      if ((e as Error).name === "AbortError") return;
+      this.setScanStatus("error");
+    }
+    this.applyViewMode();
+  }
+
+  private applyViewMode() {
+    const showScan = this.viewMode === "scan" && !!this.scan;
+    if (this.model) this.model.group.visible = !showScan;
+    if (this.scan) this.scan.visible = showScan;
+    this.dirty = true;
   }
 
   // ─── CAMERA FLIGHTS ─────────────────────────────────────────

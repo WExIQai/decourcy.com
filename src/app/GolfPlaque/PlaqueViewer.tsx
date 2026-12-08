@@ -1,8 +1,9 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Engine, type LabelInfo } from "./engine";
+import { Engine, type LabelInfo, type ViewMode } from "./engine";
 import type { PlaqueParams } from "./plaque";
+import type { ScanStatus } from "./scan";
 
 function hasWebGL() {
   try {
@@ -19,11 +20,17 @@ interface Props {
   stationId: string;
   stationNonce: number;
   labels: Record<string, LabelInfo>;
+  mode: ViewMode;
+  onScanStatus: (s: ScanStatus) => void;
 }
 
-export default function PlaqueViewer({ params, stationId, stationNonce, labels }: Props) {
+export default function PlaqueViewer({ params, stationId, stationNonce, labels, mode, onScanStatus }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const engineRef = useRef<Engine | null>(null);
+  const statusRef = useRef(onScanStatus);
+  useEffect(() => {
+    statusRef.current = onScanStatus;
+  }, [onScanStatus]);
   const [failed] = useState(() => !hasWebGL());
 
   useEffect(() => {
@@ -31,6 +38,7 @@ export default function PlaqueViewer({ params, stationId, stationNonce, labels }
     if (!host || failed) return;
     try {
       engineRef.current = new Engine(host);
+      engineRef.current.onScanStatus = (s) => statusRef.current(s);
     } catch {
       host.textContent = "The 3D view could not start in this browser.";
       return;
@@ -52,6 +60,10 @@ export default function PlaqueViewer({ params, stationId, stationNonce, labels }
   useEffect(() => {
     engineRef.current?.setStation(stationId);
   }, [stationId, stationNonce]);
+
+  useEffect(() => {
+    engineRef.current?.setViewMode(mode);
+  }, [mode]);
 
   return (
     <div ref={hostRef} className="absolute inset-0">
