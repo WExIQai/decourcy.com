@@ -16,7 +16,7 @@ import {
   type Measurement,
 } from "./measurements";
 import { derive, displayValue, fmtIn, fmtMM, isValid, type Check } from "./plaque";
-import { LOCKED_READINGS, MEASURED_ON, READINGS, REVISIONS } from "./readings";
+import { FORMULA_REVISIONS, LOCKED_READINGS, MEASURED_ON, READINGS, REVISIONS } from "./readings";
 import { getStation, type Face } from "./stations";
 
 const PlaqueViewer = dynamic(() => import("./PlaqueViewer"), { ssr: false });
@@ -38,7 +38,15 @@ function derivedText(id: string): string | null {
 
 function revisionNote(id: string): string {
   const r = REVISIONS[id];
-  return r ? `Entered ${LOCKED_READINGS[id] ?? "blank"}. ${r.reason}` : "";
+  if (r) return `Entered ${LOCKED_READINGS[id] ?? "blank"}. ${r.reason}`;
+  const f = FORMULA_REVISIONS[id];
+  return f ? `Was ${f.was}. ${f.reason}` : "";
+}
+
+function revisionFor(id: string) {
+  const r = REVISIONS[id];
+  if (!r) return undefined;
+  return { from: LOCKED_READINGS[id] ?? "blank", to: r.label ?? displayValue(id, r.value) ?? r.value, reason: r.reason };
 }
 
 const FACE_LABEL: Record<Face, string> = {
@@ -123,7 +131,7 @@ export default function GolfPlaquePage() {
     for (const d of DERIVED) {
       const n = derivation.derived[d.id];
       lines.push(
-        [d.id, d.group, esc(`${d.label} (computed)`), esc(d.formula), n === null ? "" : n.toFixed(4), n === null ? "" : (n * 25.4).toFixed(3), "", "", esc(n === null ? derivedText(d.id) ?? "" : "")].join(","),
+        [d.id, d.group, esc(`${d.label} (computed)`), esc(d.formula), n === null ? "" : n.toFixed(4), n === null ? "" : (n * 25.4).toFixed(3), "", "", esc([n === null ? derivedText(d.id) ?? "" : "", revisionNote(d.id)].filter(Boolean).join(" · "))].join(","),
       );
     }
     const blob = new Blob([lines.join("\n")], { type: "text/csv" });
@@ -148,6 +156,7 @@ export default function GolfPlaquePage() {
         ]),
       ),
       computed: derivation.derived,
+      formulaRevisions: FORMULA_REVISIONS,
       thread: derivation.thread,
     };
     try {
@@ -303,8 +312,8 @@ export default function GolfPlaquePage() {
               model flies to that spot.
             </p>
             <p className="mt-2 text-[11px] leading-relaxed text-white/50">
-              Final readings, {MEASURED_ON}, locked as entered, with one revision. The lengthwise curve was entered as{" "}
-              <Mono>0.22&quot;</Mono> and is now flat: two 3D scans of the plaque show the back flat along its length.
+              Final readings, {MEASURED_ON}, locked as entered. Two 3D scans of the plaque later corrected the lengthwise
+              curve (now flat), where B3 and B4 sit, and how boss height is computed. Each revised row is tagged and says why.
             </p>
           </FadeIn>
 
@@ -331,7 +340,7 @@ export default function GolfPlaquePage() {
                         m={row.m}
                         raw={values[row.m.id] ?? ""}
                         inches={derivation.num[row.m.id] ?? null}
-                        revision={REVISIONS[row.m.id] ? { from: LOCKED_READINGS[row.m.id] ?? "", reason: REVISIONS[row.m.id].reason } : undefined}
+                        revision={revisionFor(row.m.id)}
                         active={active === row.m.id}
                         onSelect={() => select(row.m.id)}
                       />
@@ -340,6 +349,7 @@ export default function GolfPlaquePage() {
                         key={row.d.id}
                         d={row.d}
                         text={derivedText(row.d.id)}
+                        revision={FORMULA_REVISIONS[row.d.id]}
                         active={active === row.d.id}
                         onSelect={() => select(row.d.id)}
                       />
@@ -389,10 +399,6 @@ export default function GolfPlaquePage() {
 
 // ─── ROWS ─────────────────────────────────────────────────────
 
-function Mono({ children }: { children: React.ReactNode }) {
-  return <span className="font-[family-name:var(--font-plaque-mono)] text-white/80">{children}</span>;
-}
-
 function StatusDot({ state }: { state: "empty" | "done" | "invalid" | "derived" }) {
   const cls =
     state === "done"
@@ -416,7 +422,7 @@ function MeasurementRow({
   m: Measurement;
   raw: string;
   inches: number | null;
-  revision?: { from: string; reason: string };
+  revision?: { from: string; to: string; reason: string };
   active: boolean;
   onSelect: () => void;
 }) {
@@ -469,7 +475,7 @@ function MeasurementRow({
       </div>
       {revision && (
         <p className="mt-1.5 pl-[18px] font-[family-name:var(--font-plaque-mono)] text-[10px] text-white/45">
-          Entered <span className="text-white/70 line-through decoration-[#FFCB05]/60">{revision.from}</span> · revised to flat
+          Entered <span className="text-white/70 line-through decoration-[#FFCB05]/60">{revision.from}</span> · revised to {revision.to}
         </p>
       )}
       {active && (
@@ -507,11 +513,13 @@ function MeasurementRow({
 function DerivedRow({
   d,
   text,
+  revision,
   active,
   onSelect,
 }: {
   d: DerivedDef;
   text: string | null;
+  revision?: { was: string; reason: string };
   active: boolean;
   onSelect: () => void;
 }) {
@@ -526,12 +534,28 @@ function DerivedRow({
         <StatusDot state="derived" />
         <span className="font-[family-name:var(--font-plaque-mono)] text-[10px] text-[#a8c9f0]/75">{d.id}</span>
         <span className="min-w-0 flex-1 truncate text-[11px] font-bold uppercase tracking-wider text-white/80">{d.label}</span>
+        {revision && (
+          <span className="flex-none rounded-sm border border-[#FFCB05]/50 px-1 text-[8px] font-bold uppercase tracking-wider text-[#FFCB05]/85">
+            Revised
+          </span>
+        )}
         <span className="flex-none font-[family-name:var(--font-plaque-mono)] text-[12px]">
           {text === null ? <span className="text-white/25">—</span> : <span className="text-[#a8c9f0]">{text}</span>}
         </span>
       </div>
       <div className="mt-0.5 pl-[18px] font-[family-name:var(--font-plaque-mono)] text-[10px] text-white/40">= {d.formula}</div>
+      {revision && (
+        <div className="mt-0.5 pl-[18px] font-[family-name:var(--font-plaque-mono)] text-[10px] text-white/40">
+          was <span className="text-white/60 line-through decoration-[#FFCB05]/60">{revision.was}</span>
+        </div>
+      )}
       {active && <p className="mt-1.5 pl-[18px] text-[12px] text-white/55">{d.why}</p>}
+      {active && revision && (
+        <p className="mt-1 pl-[18px] text-[12px] text-white/80">
+          <span className="mr-1 text-[10px] font-bold uppercase tracking-[0.16em] text-[#FFCB05]/80">Revised</span>
+          {revision.reason}
+        </p>
+      )}
     </div>
   );
 }

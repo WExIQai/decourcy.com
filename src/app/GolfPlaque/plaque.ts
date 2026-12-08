@@ -267,11 +267,14 @@ export function derive(values: Values): Derivation {
 
   // ── derived values ──
   const derived: Record<string, number | null> = {};
+  const avgT = mean(thick);
+  // The bosses sit under the lip, so the plate opposite them is edge-thick:
+  // boss height is front→tip less the edge thickness at that end.
   for (const b of BOSSES) {
     const over = num[`B${b.n}_OVER`];
-    derived[`B${b.n}_H`] = over !== null && tField !== null ? over - tField : null;
+    const tAt = num[b.end === "top" ? "T_TOP" : "T_BOT"] ?? avgT;
+    derived[`B${b.n}_H`] = over !== null && tAt !== null ? over - tAt : null;
   }
-  const avgT = mean(thick);
   derived.LIP_DEPTH = avgT !== null && tField !== null ? avgT - tField : null;
   derived.RELIEF_H =
     derived.LIP_DEPTH !== null && num.RELIEF_GAP !== null ? derived.LIP_DEPTH - num.RELIEF_GAP : null;
@@ -295,8 +298,7 @@ export function derive(values: Values): Derivation {
   const bosses: BossParams[] = BOSSES.map((b) => {
     const end = clamp(num[`B${b.n}_END`] ?? NOMINAL.bossInset, 0.1, L / 2);
     const side = clamp(num[`B${b.n}_SIDE`] ?? NOMINAL.bossInset, 0.1, W / 2);
-    const over = num[`B${b.n}_OVER`];
-    const h = clamp(over !== null ? over - tF : NOMINAL.bossH, 0.05, 3);
+    const h = clamp(derived[`B${b.n}_H`] ?? NOMINAL.bossH, 0.05, 3);
     const sx = b.side === "number" ? 1 : -1;
     const sy = b.end === "top" ? 1 : -1;
     return { n: b.n, x: sx * (W / 2 - side), y: sy * (L / 2 - end), h };

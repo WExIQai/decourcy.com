@@ -102,7 +102,7 @@ function bossMeasurements(b: BossDef): Measurement[] {
       label: `B${b.n} · front face → boss tip`,
       tools: ["mic"],
       kind: "length",
-      how: `Micrometer from the flat field on the front, directly opposite B${b.n}, to the boss tip. The page subtracts field thickness to get boss height.`,
+      how: `Micrometer from the front face, directly opposite B${b.n}, to the boss tip. The bosses sit under the lip, so the page subtracts the edge thickness at that end to get boss height.`,
       why: "Boss height sets screw length and shows whether the plaque rocks on its bosses.",
     },
   ];
@@ -337,7 +337,7 @@ export const MEASUREMENTS: Measurement[] = [
     tools: ["mic"],
     kind: "length",
     how: "Reach past the lip so the spindle lands on the flat, recessed field, clear of any relief.",
-    why: "Lip depth and all four boss heights are computed from this.",
+    why: "Lip depth is computed from this.",
   },
   {
     id: "DRAFT",
@@ -408,7 +408,7 @@ export const DERIVED: DerivedDef[] = [
     id: `B${b.n}_H`,
     group: "bosses" as GroupId,
     label: `B${b.n} height above back`,
-    formula: `B${b.n} front→tip − field thickness`,
+    formula: `B${b.n} front→tip − edge thickness at that end`,
     why: "Boss height, without needing a depth gauge.",
   })),
   {
