@@ -16,7 +16,7 @@ import {
   type Measurement,
 } from "./measurements";
 import { derive, displayValue, fmtIn, fmtMM, isValid, type Check } from "./plaque";
-import { LOCKED_READINGS, MEASURED_ON } from "./readings";
+import { LOCKED_READINGS, MEASURED_ON, READINGS, REVISIONS } from "./readings";
 import { getStation, type Face } from "./stations";
 
 const PlaqueViewer = dynamic(() => import("./PlaqueViewer"), { ssr: false });
@@ -24,9 +24,22 @@ const PlaqueViewer = dynamic(() => import("./PlaqueViewer"), { ssr: false });
 const MAIZE = "#FFCB05";
 
 // The readings are final (see readings.ts): everything below is computed once.
-const values = LOCKED_READINGS;
+const values = READINGS;
 const derivation = derive(values);
 const params = derivation.params;
+
+// A computed value as shown: inches, or "flat" for the back radius of a plate with no curve.
+function derivedText(id: string): string | null {
+  const v = derivation.derived[id];
+  if (v !== null && v !== undefined) return fmtIn(v);
+  if (id === "CURVE_R" && params.curveL === 0) return "flat";
+  return null;
+}
+
+function revisionNote(id: string): string {
+  const r = REVISIONS[id];
+  return r ? `Entered ${LOCKED_READINGS[id] ?? "blank"}. ${r.reason}` : "";
+}
 
 const FACE_LABEL: Record<Face, string> = {
   front: "Front view",
@@ -74,8 +87,7 @@ export default function GolfPlaquePage() {
       out[m.id] = { tag: m.id, value: v };
     }
     for (const d of DERIVED) {
-      const v = derivation.derived[d.id];
-      out[d.id] = { tag: d.id, value: v === null ? null : fmtIn(v) };
+      out[d.id] = { tag: d.id, value: derivedText(d.id) };
     }
     return out;
   }, []);
@@ -90,7 +102,7 @@ export default function GolfPlaquePage() {
 
   const exportCsv = () => {
     const esc = (s: string) => `"${s.replace(/"/g, '""')}"`;
-    const lines = [["id", "group", "measurement", "entered", "inches", "mm", "tools", "optional"].join(",")];
+    const lines = [["id", "group", "measurement", "entered", "inches", "mm", "tools", "optional", "note"].join(",")];
     for (const m of MEASUREMENTS) {
       const raw = values[m.id] ?? "";
       const n = derivation.num[m.id];
@@ -104,13 +116,14 @@ export default function GolfPlaquePage() {
           n === null || n === undefined ? "" : (n * 25.4).toFixed(3),
           esc(m.tools.map((t) => TOOL_LABEL[t]).join(" + ")),
           m.optional ? "yes" : "",
+          esc(revisionNote(m.id)),
         ].join(","),
       );
     }
     for (const d of DERIVED) {
       const n = derivation.derived[d.id];
       lines.push(
-        [d.id, d.group, esc(`${d.label} (computed)`), esc(d.formula), n === null ? "" : n.toFixed(4), n === null ? "" : (n * 25.4).toFixed(3), "", ""].join(","),
+        [d.id, d.group, esc(`${d.label} (computed)`), esc(d.formula), n === null ? "" : n.toFixed(4), n === null ? "" : (n * 25.4).toFixed(3), "", "", esc(n === null ? derivedText(d.id) ?? "" : "")].join(","),
       );
     }
     const blob = new Blob([lines.join("\n")], { type: "text/csv" });
@@ -126,7 +139,14 @@ export default function GolfPlaquePage() {
       plaque: "Tee marker, hole 13 (cast bronze)",
       measured: MEASURED_ON,
       units: "inches",
-      readings: Object.fromEntries(MEASUREMENTS.map((m) => [m.id, { entered: values[m.id] ?? null, inches: derivation.num[m.id] ?? null }])),
+      readings: Object.fromEntries(
+        MEASUREMENTS.map((m) => [
+          m.id,
+          REVISIONS[m.id]
+            ? { entered: LOCKED_READINGS[m.id] ?? null, revised: values[m.id], inches: derivation.num[m.id] ?? null, reason: REVISIONS[m.id].reason }
+            : { entered: values[m.id] ?? null, inches: derivation.num[m.id] ?? null },
+        ]),
+      ),
       computed: derivation.derived,
       thread: derivation.thread,
     };
@@ -283,8 +303,8 @@ export default function GolfPlaquePage() {
               model flies to that spot.
             </p>
             <p className="mt-2 text-[11px] leading-relaxed text-white/50">
-              Final readings, {MEASURED_ON}, locked as entered. The plate is bent along its length (the front dips{" "}
-              <Mono>0.22&quot;</Mono> at the middle), and the model is bent to match.
+              Final readings, {MEASURED_ON}, locked as entered, with one revision. The lengthwise curve was entered as{" "}
+              <Mono>0.22&quot;</Mono> and is now flat: two 3D scans of the plaque show the back flat along its length.
             </p>
           </FadeIn>
 
@@ -311,6 +331,7 @@ export default function GolfPlaquePage() {
                         m={row.m}
                         raw={values[row.m.id] ?? ""}
                         inches={derivation.num[row.m.id] ?? null}
+                        revision={REVISIONS[row.m.id] ? { from: LOCKED_READINGS[row.m.id] ?? "", reason: REVISIONS[row.m.id].reason } : undefined}
                         active={active === row.m.id}
                         onSelect={() => select(row.m.id)}
                       />
@@ -318,7 +339,7 @@ export default function GolfPlaquePage() {
                       <DerivedRow
                         key={row.d.id}
                         d={row.d}
-                        value={derivation.derived[row.d.id]}
+                        text={derivedText(row.d.id)}
                         active={active === row.d.id}
                         onSelect={() => select(row.d.id)}
                       />
@@ -388,12 +409,14 @@ function MeasurementRow({
   m,
   raw,
   inches,
+  revision,
   active,
   onSelect,
 }: {
   m: Measurement;
   raw: string;
   inches: number | null;
+  revision?: { from: string; reason: string };
   active: boolean;
   onSelect: () => void;
 }) {
@@ -414,6 +437,11 @@ function MeasurementRow({
         {m.optional && (
           <span className="flex-none rounded-sm border border-white/20 px-1 text-[8px] font-bold uppercase tracking-wider text-white/45">
             Optional
+          </span>
+        )}
+        {revision && (
+          <span className="flex-none rounded-sm border border-[#FFCB05]/50 px-1 text-[8px] font-bold uppercase tracking-wider text-[#FFCB05]/85">
+            Revised
           </span>
         )}
       </div>
@@ -439,6 +467,11 @@ function MeasurementRow({
           )}
         </div>
       </div>
+      {revision && (
+        <p className="mt-1.5 pl-[18px] font-[family-name:var(--font-plaque-mono)] text-[10px] text-white/45">
+          Entered <span className="text-white/70 line-through decoration-[#FFCB05]/60">{revision.from}</span> · revised to flat
+        </p>
+      )}
       {active && (
         <div className="mt-2.5 space-y-1.5 pl-[18px] text-[12px] leading-relaxed">
           <div className="flex flex-wrap gap-1">
@@ -459,6 +492,12 @@ function MeasurementRow({
             <span className="mr-1 text-[10px] font-bold uppercase tracking-[0.16em] text-[#a8c9f0]/80">Why</span>
             {m.why}
           </p>
+          {revision && (
+            <p className="text-white/80">
+              <span className="mr-1 text-[10px] font-bold uppercase tracking-[0.16em] text-[#FFCB05]/80">Revised</span>
+              {revision.reason}
+            </p>
+          )}
         </div>
       )}
     </div>
@@ -467,12 +506,12 @@ function MeasurementRow({
 
 function DerivedRow({
   d,
-  value,
+  text,
   active,
   onSelect,
 }: {
   d: DerivedDef;
-  value: number | null;
+  text: string | null;
   active: boolean;
   onSelect: () => void;
 }) {
@@ -488,7 +527,7 @@ function DerivedRow({
         <span className="font-[family-name:var(--font-plaque-mono)] text-[10px] text-[#a8c9f0]/75">{d.id}</span>
         <span className="min-w-0 flex-1 truncate text-[11px] font-bold uppercase tracking-wider text-white/80">{d.label}</span>
         <span className="flex-none font-[family-name:var(--font-plaque-mono)] text-[12px]">
-          {value === null ? <span className="text-white/25">—</span> : <span className="text-[#a8c9f0]">{fmtIn(value)}</span>}
+          {text === null ? <span className="text-white/25">—</span> : <span className="text-[#a8c9f0]">{text}</span>}
         </span>
       </div>
       <div className="mt-0.5 pl-[18px] font-[family-name:var(--font-plaque-mono)] text-[10px] text-white/40">= {d.formula}</div>
