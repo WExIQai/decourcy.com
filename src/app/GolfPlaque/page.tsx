@@ -21,15 +21,40 @@ import type { ScanStatus } from "./scan";
 import type { BronzeStatus } from "./bronze";
 import type { ExportKind } from "./exporter";
 import { getStation, type Face } from "./stations";
+import type { DisplayStatus } from "./display";
+import {
+  CANDIDATES,
+  DC01,
+  DC02,
+  DC02_PARTS,
+  DISPLAY_STATIONS,
+  DISPLAY_VIEWS,
+  dc02Dims,
+  displayDims,
+  fmtFrac,
+  type CandidateId,
+} from "./displaySpec";
 
 const PlaqueViewer = dynamic(() => import("./PlaqueViewer"), { ssr: false });
+const DisplayViewer = dynamic(() => import("./DisplayViewer"), { ssr: false });
 
 const MAIZE = "#FFCB05";
+
+type Tab = "fit" | "display";
 
 // The readings are final (see readings.ts): everything below is computed once.
 const values = READINGS;
 const derivation = derive(values);
 const params = derivation.params;
+
+// The display's rabbet is cut to the thickest edge reading.
+const tMax = Math.max(...["T_TOP", "T_NUM", "T_BOT", "T_MAP"].map((k) => derivation.num[k] ?? params.tEdge));
+const dims = displayDims(params, tMax);
+const dims2 = dc02Dims(params, dims);
+const CANDIDATE_IDS = Object.keys(CANDIDATES) as CandidateId[];
+const LATEST: CandidateId = "DC02";
+// #display opens the latest candidate; #display-dc01 and #display-dc02 open one by name.
+const displayHash = (c: CandidateId) => `#display-${c.toLowerCase()}`;
 
 // A computed value as shown: inches, or "flat" for the back radius of a plate with no curve.
 function derivedText(id: string): string | null {
@@ -83,6 +108,60 @@ export default function GolfPlaquePage() {
   const exportRef = useRef<((kind: ExportKind) => Promise<Blob>) | null>(null);
   const [exporting, setExporting] = useState<ExportKind | null>(null);
   const [exportFailed, setExportFailed] = useState(false);
+  const [tab, setTab] = useState<Tab>("fit");
+  const [candidate, setCandidate] = useState<CandidateId>(LATEST);
+  const [dcStation, setDcStation] = useState("DC_3D");
+  const [dcNonce, setDcNonce] = useState(0);
+  const [displayStatus, setDisplayStatus] = useState<DisplayStatus>("idle");
+  // DC-02's lid: where it is headed (a view sets it, the lid button flips it) and where it is now.
+  const [lidCmd, setLidCmd] = useState({ deg: 0, nonce: 0 });
+  const [lidDeg, setLidDeg] = useState(0);
+  const asideRef = useRef<HTMLElement>(null);
+
+  // Each candidate opens on its 3D view.
+  const chooseCandidate = useCallback((c: CandidateId) => {
+    setCandidate(c);
+    setDcStation("DC_3D");
+    setDcNonce((n) => n + 1);
+    setLidCmd((l) => ({ deg: 0, nonce: l.nonce }));
+    setLidDeg(0);
+  }, []);
+
+  // #display opens the display tab, so a link can go straight to it.
+  useEffect(() => {
+    const read = () => {
+      const h = window.location.hash.toLowerCase();
+      if (!h.startsWith("#display")) return setTab("fit");
+      setTab("display");
+      chooseCandidate(CANDIDATE_IDS.find((c) => h === displayHash(c)) ?? LATEST);
+    };
+    read();
+    window.addEventListener("hashchange", read);
+    return () => window.removeEventListener("hashchange", read);
+  }, [chooseCandidate]);
+
+  const switchTab = (t: Tab) => {
+    setTab(t);
+    window.history.replaceState(null, "", t === "display" ? displayHash(candidate) : window.location.pathname + window.location.search);
+    asideRef.current?.scrollTo({ top: 0 });
+  };
+
+  const switchCandidate = (c: CandidateId) => {
+    if (c === candidate) return;
+    chooseCandidate(c);
+    window.history.replaceState(null, "", displayHash(c));
+    asideRef.current?.scrollTo({ top: 0 });
+  };
+
+  const selectDc = useCallback((id: string) => {
+    setDcStation(id);
+    setDcNonce((n) => n + 1);
+    setLidCmd((c) => ({ deg: DISPLAY_STATIONS[id]?.lid ?? 0, nonce: c.nonce }));
+  }, []);
+
+  const toggleLid = useCallback(() => {
+    setLidCmd((c) => ({ deg: c.deg > 0 ? 0 : DC02.lid.openDeg, nonce: c.nonce + 1 }));
+  }, []);
 
   // Track the visual viewport (mobile browser chrome showing and hiding).
   useEffect(() => {
@@ -211,12 +290,34 @@ export default function GolfPlaquePage() {
         <FadeIn className="min-w-0">
           <h1 className="truncate text-sm font-bold uppercase tracking-[0.14em] sm:text-lg">
             <span className="text-[#FFCB05]">Golf Plaque</span>{" "}
-            <span className="hidden text-white/90 sm:inline">Fit Measurements</span>
+            <span className="hidden text-white/90 sm:inline">{tab === "fit" ? "Fit Measurements" : "Display"}</span>
           </h1>
           <p className="hidden truncate text-[10px] font-bold uppercase tracking-[0.22em] text-white/50 sm:block">
-            Tee marker · Hole 13 · Cast bronze · Data for a CNC back pocket
+            {tab === "fit"
+              ? "Tee marker · Hole 13 · Cast bronze · Data for a CNC back pocket"
+              : `${CANDIDATES[candidate].name} · ${CONTENT[candidate].title} · Draft for review`}
           </p>
         </FadeIn>
+        {tab === "display" ? (
+          <div role="group" aria-label="Design candidate" className="flex flex-none items-center gap-2">
+            <span className="hidden text-[9px] font-bold uppercase tracking-[0.2em] text-white/45 sm:inline">Candidate</span>
+            <div className="flex overflow-hidden rounded border border-[#FFCB05]/70">
+              {CANDIDATE_IDS.map((c) => (
+                <button
+                  key={c}
+                  aria-pressed={candidate === c}
+                  title={CANDIDATES[c].name}
+                  onClick={() => switchCandidate(c)}
+                  className={`px-2.5 py-1.5 font-[family-name:var(--font-plaque-mono)] text-[11px] font-semibold transition sm:px-3 ${
+                    candidate === c ? "bg-[#FFCB05] text-[#00274C]" : "text-[#FFCB05] hover:bg-[#FFCB05]/10"
+                  }`}
+                >
+                  {CANDIDATES[c].short}
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : (
         <div className="flex flex-none items-center gap-2">
           <div className="text-right">
             <div className="font-[family-name:var(--font-plaque-mono)] text-sm font-semibold text-[#FFCB05] sm:text-base">
@@ -236,12 +337,38 @@ export default function GolfPlaquePage() {
             Locked
           </div>
         </div>
+        )}
       </header>
       <div className="h-[3px] flex-none bg-[#001c38]">
         <div
           className="h-full bg-[#FFCB05] transition-[width] duration-500"
           style={{ width: `${(doneRequired / required.length) * 100}%` }}
         />
+      </div>
+      <div role="tablist" aria-label="Page" className="flex flex-none border-b border-[#a8c9f0]/15 bg-[#001c38]">
+        {(
+          [
+            ["fit", "Measurements"],
+            ["display", "Display"],
+          ] as const
+        ).map(([id, label]) => (
+          <button
+            key={id}
+            role="tab"
+            aria-selected={tab === id}
+            onClick={() => switchTab(id)}
+            className={`flex-1 border-b-2 px-3 py-2 text-[10px] font-bold uppercase tracking-[0.18em] transition sm:flex-none sm:px-5 ${
+              tab === id ? "border-[#FFCB05] text-[#FFCB05]" : "border-transparent text-white/60 hover:text-white"
+            }`}
+          >
+            {label}
+            {id === "display" && (
+              <span className="ml-1.5 font-[family-name:var(--font-plaque-mono)] text-[9px] tracking-[0.06em] opacity-70">
+                {CANDIDATES[candidate].short}
+              </span>
+            )}
+          </button>
+        ))}
       </div>
 
       <main className="flex min-h-0 flex-1 flex-col lg:flex-row">
@@ -260,6 +387,21 @@ export default function GolfPlaquePage() {
             backgroundSize: "100% 100%, 120px 120px, 120px 120px, 24px 24px, 24px 24px",
           }}
         >
+          {tab === "display" ? (
+            <DisplayStage
+              candidate={candidate}
+              station={dcStation}
+              nonce={dcNonce}
+              status={displayStatus}
+              onStatus={setDisplayStatus}
+              onSelect={selectDc}
+              lidCmd={lidCmd}
+              lidDeg={lidDeg}
+              onLid={setLidDeg}
+              onToggleLid={toggleLid}
+            />
+          ) : (
+          <>
           <PlaqueViewer
             params={params}
             stationId={active}
@@ -388,10 +530,16 @@ export default function GolfPlaquePage() {
               </span>
             </div>
           </div>
+          </>
+          )}
         </section>
 
         {/* ─── MEASUREMENT PANEL ─── */}
-        <aside className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-[#001c38] lg:w-[460px] lg:flex-none">
+        <aside ref={asideRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-[#001c38] lg:w-[460px] lg:flex-none">
+          {tab === "display" ? (
+            <DisplayPanel key={candidate} candidate={candidate} station={dcStation} onSelect={selectDc} />
+          ) : (
+          <>
           <FadeIn className="border-b border-[#a8c9f0]/15 px-4 py-4">
             <p className="text-[13px] leading-relaxed text-white/75">
               Every reading needed to cut a tight-fit pocket for the back of this plaque, as measured. Tap a row and the
@@ -483,9 +631,684 @@ export default function GolfPlaquePage() {
               Model, measurement plan and page built with Claude from three phone photos.
             </p>
           </FadeIn>
+          </>
+          )}
         </aside>
       </main>
     </div>
+  );
+}
+
+// ─── DISPLAY · DESIGN CANDIDATES ──────────────────────────────
+
+const F = fmtFrac;
+const by = (a: number, b: number) => `${F(a)} × ${F(b)}`;
+
+interface CutRow {
+  label: string;
+  value: string;
+  note?: string;
+}
+
+interface CutGroup {
+  id: string;
+  station: string;
+  title: string;
+  subtitle: string;
+  rows: CutRow[];
+}
+
+interface HardwareItem {
+  qty: string;
+  name: string;
+  spec: string;
+  /** The view that shows the part. */
+  station: string;
+  source?: { vendor: string; part: string; url: string };
+  note?: string;
+}
+
+interface CandidateContent {
+  title: string;
+  lead: string;
+  note: string;
+  tiles: [string, string][];
+  materialsSub: string;
+  materials: { swatch: string; name: string; note: string }[];
+  cutList: CutGroup[];
+  decisions: [string, string][];
+  hardware?: HardwareItem[];
+  caption: string;
+  matl: string;
+}
+
+function hardwareText(items: HardwareItem[]): string {
+  const rows = items.map((h) => [h.qty, h.name, h.spec, h.source ? `${h.source.vendor} ${h.source.part}` : "", h.source?.url ?? "", h.note ?? ""]);
+  return [["Qty", "Part", "Spec", "Candidate", "Link", "Note"], ...rows].map((r) => r.join("\t")).join("\n");
+}
+
+const FRAME_ROWS: CutRow[] = [
+  { label: "Outside", value: by(...dims.frameOuter) },
+  { label: "Face width", value: F(dims.face), note: `Three times the plaque's ${params.lipSide}" lip` },
+  { label: "Stock width", value: F(dims.stock) },
+  { label: "Front opening", value: by(...dims.opening) },
+  { label: "Rabbet", value: by(dims.rabbetW, dims.rabbetD), note: "Wide × deep, cut to the thickest edge. Shim the long sides." },
+  { label: "Outer chamfer", value: `${F(DC01.frame.chamferW)} × ${DC01.frame.chamferDeg}°`, note: `${F(dims.chamferD)} deep` },
+  { label: "Ledge notches", value: `${F(dims.notchR)} R`, note: "Around the two bottom bosses" },
+];
+
+const BOX_ROWS: CutRow[] = [
+  { label: "Front", value: by(dims.boxW, dims.frontH), note: `${F(dims.frontIn)} tall on the inside face` },
+  { label: "Back", value: by(dims.boxW, dims.backH), note: `${F(dims.backIn)} tall on the inside face` },
+  { label: "Sides, two", value: F(dims.boxD), note: `Long. ${F(dims.frontH)} tall at the front, ${F(dims.backH)} at the back` },
+  { label: "Panel tops", value: `${DC01.box.slopeDeg}°`, note: "Beveled to the frame's slope" },
+  {
+    label: "Splines",
+    value: `${dims.splines.total}`,
+    note: `Maize maple keys, ${F(DC01.splines.t)} thick with ${F(DC01.splines.leg)} legs, ${F(DC01.splines.pitch)} apart from ${F(DC01.splines.start)} up`,
+  },
+];
+
+const BASE_GROUP: CutGroup = {
+  id: "base",
+  station: "DC_BASE",
+  title: "Base and cork",
+  subtitle: `Walnut ${F(DC01.base.height)} thick · mitered ring`,
+  rows: [
+    { label: "Base outside", value: by(...dims.baseOuter), note: `${F(DC01.base.over)} past the box on every side` },
+    { label: "Ring width", value: F(dims.ringW) },
+    { label: "Top chamfer", value: `${F(DC01.base.chamferW)} × ${DC01.base.chamferDeg}°`, note: "Matches the frame" },
+    { label: "Cork", value: by(...dims.cork), note: `Dark cork sheet, ${F(DC01.cork.t)} thick, set in ${F(DC01.cork.inset)} from the base edge` },
+  ],
+};
+
+const INLAY_GROUP: CutGroup = {
+  id: "inlay",
+  station: "DC_INLAY",
+  title: "Block M",
+  subtitle: "Maple dyed maize · inlaid flush",
+  rows: [
+    { label: "Size", value: by(dims.mW, dims.mH), note: "Wide × tall" },
+    { label: "Center", value: F(dims.mCenter), note: "Above the bottom of the box, centered side to side" },
+  ],
+};
+
+const WALNUT = { swatch: "#4a2c1d", name: "Walnut" };
+const MAPLE = { swatch: "#dba61c", name: "Maple dyed maize", note: "Block M and splines" };
+const CORK = { swatch: "#3a2f29", name: "Dark cork", note: `${F(DC01.cork.t)} sheet on the bottom` };
+
+const L2 = DC02.lid;
+const G2 = DC02.gas;
+const HW2 = DC02_PARTS;
+const newtons = (lbf: number) => Math.round(lbf * 4.44822);
+const SP2 = HW2.spring;
+const STOP = Math.round(dims2.gas.stopDeg);
+const MC = (part: string) => ({ vendor: "McMaster-Carr", part, url: `https://www.mcmaster.com/${part}` });
+// Thread in each boss: a 5/8" screw less its washer, the backer's web over the counterbore, and the gap to the boss tip.
+const bossThread = 0.625 - HW2.screws.washerT - (DC02.backer.t - dims2.counterbore.depth) - (dims2.counterbore.depth - dims2.bossProud);
+
+const CONTENT: Record<CandidateId, CandidateContent> = {
+  DC01: {
+    title: "Walnut desk display",
+    lead: `A walnut frame holds the plaque flush with its face. The frame sits at ${DC01.box.slopeDeg}° on a walnut box, so the plaque reads from a chair or from standing. A maize maple block M fills the front of the box.`,
+    note: "A candidate for review, drawn at real size from the locked readings. Wood grain and dye colors are drawn, not scanned. Tap a part below and the model flies to it.",
+    tiles: [
+      ["Frame angle", `${DC01.box.slopeDeg}°`],
+      ["Front reveal", F(DC01.box.reveal)],
+      ["Overhang", F(DC01.box.overhang)],
+      ["Width", F(dims.overallW)],
+      ["Depth", F(dims.overallD)],
+      ["Height", F(dims.overallH)],
+    ],
+    materialsSub: "One wood, one accent, one finish",
+    materials: [{ ...WALNUT, note: "Odie's Dark wood oil · frame, box and base" }, MAPLE, CORK],
+    cutList: [
+      { id: "frame", station: "DC_FRAME", title: "Frame", subtitle: `Walnut ${F(DC01.frame.depth)} thick · four mitered pieces`, rows: FRAME_ROWS },
+      { id: "box", station: "DC_BOX", title: "Box", subtitle: `Walnut ${F(DC01.box.panel)} thick · mitered at the four corners`, rows: BOX_ROWS },
+      BASE_GROUP,
+      INLAY_GROUP,
+    ],
+    decisions: [
+      ["Face width", `The frame face is three times the plaque's ${params.lipSide}" lip.`],
+      ["Flush face", "The plaque's lip sits flush with the frame. The ledge is notched around the two bottom bosses."],
+      [
+        `${DC01.box.slopeDeg}° slope`,
+        `30° looked like a lectern. At ${DC01.box.slopeDeg}° with a ${F(DC01.box.reveal)} reveal, the plaque and the M read from a chair and from standing.`,
+      ],
+      ["One wood", "The base and box use the frame's walnut and oil. Dyed wood cannot reach Michigan Blue, so nothing is dyed blue."],
+      ["Dark cork", "The cork disappears into the shadow under the base."],
+    ],
+    caption: "Wood drawn, not scanned",
+    matl: "walnut",
+  },
+  DC02: {
+    title: "Walnut display with a lifting lid",
+    lead: `DC-01 with the frame and plaque as a lid. The lid lifts on two brass hinges at the back and opens a box lined with navy felt. Two gas springs raise the lid and stop it at ${L2.openDeg}°.`,
+    note: "A candidate for review, drawn at real size from the locked readings. Wood grain, dye and felt colors are drawn, not scanned. Tap a part below and the model flies to it. Some views open the lid.",
+    tiles: [
+      ["Frame angle", `${DC01.box.slopeDeg}°`],
+      ["Lid stop", `${STOP}°`],
+      ["Height, open", F(dims2.open.top)],
+      ["Width", F(dims.overallW)],
+      ["Depth", F(dims.overallD)],
+      ["Height, closed", F(dims.overallH)],
+    ],
+    materialsSub: "One wood, one accent, felt and hardware",
+    materials: [
+      { ...WALNUT, note: "Odie's Dark wood oil · frame, box, base and backer" },
+      MAPLE,
+      { swatch: "#0c2246", name: "Navy wool felt", note: `${F(DC02.felt.t)} · inside the box` },
+      { swatch: "#c49a5e", name: "Brass", note: "Hinges and screws" },
+      { swatch: "#c4c8ce", name: "Stainless steel", note: "Gas springs and their brackets" },
+      CORK,
+    ],
+    cutList: [
+      {
+        id: "frame",
+        station: "DC_FRAME",
+        title: "Frame · the lid",
+        subtitle: `Walnut ${F(DC01.frame.depth)} thick · four mitered pieces`,
+        rows: FRAME_ROWS,
+      },
+      {
+        id: "backer",
+        station: "DC2_LID",
+        title: "Backer",
+        subtitle: `Walnut ${F(DC02.backer.t)} thick · on the frame's back face`,
+        rows: [
+          { label: "Backer", value: by(...dims2.backer.size), note: `Laps the frame's ledge by ${F(dims2.backer.lap)} on each side` },
+          {
+            label: "Counterbores",
+            value: `${params.bosses.length}`,
+            note: `${F(dims2.counterbore.d)} across, ${F(dims2.counterbore.depth)} deep. The boss tips stand ${F(dims2.bossProud)} past the frame's back.`,
+          },
+          { label: "Boss screws", value: `${params.bosses.length}`, note: "Brass machine screws through the backer into the threaded bosses" },
+          { label: "Ledge screws", value: "6", note: "Brass wood screws into the frame's ledge, three a side" },
+          {
+            label: "Felt clearance",
+            value: F(Math.min(DC02.backer.side, DC02.backer.front, DC02.backer.back)),
+            note: "Closest gap from the backer to the felt with the lid closed",
+          },
+        ],
+      },
+      {
+        id: "box",
+        station: "DC_BOX",
+        title: "Box",
+        subtitle: `Walnut ${F(DC01.box.panel)} thick · mitered at the four corners`,
+        rows: [
+          ...BOX_ROWS,
+          {
+            label: "Floor",
+            value: by(...dims2.floor),
+            note: `${F(DC02.felt.floorPanel)} walnut panel inside the four sides, under the felt floor`,
+          },
+        ],
+      },
+      {
+        id: "hinges",
+        station: "DC2_HINGE",
+        title: "Hinges",
+        subtitle: "Brass · two",
+        rows: [
+          {
+            label: "Hinges",
+            value: `${F(HW2.hinge.len)}`,
+            note: `Long, with a ${F(HW2.hinge.knuckleD)} barrel. Centered ${F(L2.hingeIn)} in from each side of the box.`,
+          },
+          {
+            label: "Hinge axis",
+            value: F(L2.hingeBack),
+            note: "Behind the back panel, on the frame's back face, so the knuckles clear the panel and the lid's back edge swings clear",
+          },
+          {
+            label: "Leaf mortises",
+            value: by(HW2.hinge.len, HW2.hinge.leafT),
+            note: "Long × deep: one leaf in the back panel's top edge, one in the frame's back face",
+          },
+          {
+            label: "Knuckle relief",
+            value: F(HW2.hinge.knuckleD / 2),
+            note: `Deep: a ${F(HW2.hinge.knuckleD)} cove under the frame's back edge at each hinge, for the top half of the knuckles`,
+          },
+          { label: "Lid stop", value: `${STOP}°`, note: "Set by the gas springs' full stretch. No stay or chain." },
+        ],
+      },
+      {
+        id: "gas",
+        station: "DC2_GAS",
+        title: "Gas springs",
+        subtitle: `316 stainless · two · ${SP2.lbf} lbf each`,
+        rows: [
+          {
+            label: "Force",
+            value: `${SP2.lbf} lbf`,
+            note: `${newtons(SP2.lbf)} N each, fully open. ${SP2.lbfClosed} lbf when closed.`,
+          },
+          {
+            label: "Length, closed",
+            value: F(dims2.gas.closed),
+            note: `Ball center to ball center, ${F(dims2.gas.margin)} short of the spring bottoming`,
+          },
+          {
+            label: "Length, open",
+            value: F(SP2.extended),
+            note: `Fully stretched, which stops the lid at ${STOP}°. Stroke ${F(SP2.extended - SP2.compressed)}.`,
+          },
+          {
+            label: "Box ball centers",
+            value: by(G2.back, G2.up),
+            note: `Behind the box's front face × above the box's bottom, ${F(G2.inset)} in from the side felt`,
+          },
+          {
+            label: "Lid ball centers",
+            value: F(G2.lid),
+            note: `Along the lid from the hinge axis, ${F(G2.drop)} below the backer`,
+          },
+        ],
+      },
+      {
+        id: "felt",
+        station: "DC2_INSIDE",
+        title: "Felt box",
+        subtitle: `Navy wool felt · ${F(DC02.felt.t)} thick`,
+        rows: [
+          { label: "Inside", value: by(dims2.inside.w, dims2.inside.l), note: "Felt face to felt face, wide × long" },
+          { label: "Depth, front", value: F(dims2.inside.frontDepth), note: "Felt floor to the box's top edge" },
+          { label: "Depth, back", value: F(dims2.inside.backDepth) },
+          { label: "Felt", value: F(DC02.felt.t), note: `On the floor and the four walls, stopping ${F(DC02.felt.drop)} below the top edge` },
+        ],
+      },
+      BASE_GROUP,
+      INLAY_GROUP,
+    ],
+    decisions: [
+      ["Same display", "The frame, box, base, block M and splines match DC-01."],
+      ["Lid", "The frame and plaque lift as one lid. The box below opens for storage."],
+      [
+        `${L2.openDeg}° stop`,
+        `A lid that opened past vertical tipped the display backward under a light push. At ${L2.openDeg}° it takes about four times that push to tip it.`,
+      ],
+      [
+        "Gas springs",
+        "Two gas springs stop the lid at their full stretch. Closed, the lid's weight keeps it shut. Lift it partway and the springs carry it to the stop.",
+      ],
+      ["Stock parts", "The springs, sockets, studs, hinges and screws are stock parts. The spring mounts are placed to fit them exactly."],
+      ["Backer", "A walnut backer screwed into the plaque's bosses keeps the plaque in the frame when the lid opens."],
+      ["Navy felt", "The felt brings in Michigan Blue. Dyed wood cannot reach it."],
+      ["Brass and steel", "The hinges and screws are brass, to go with the bronze. The gas springs are stainless; brass ones are uncommon."],
+    ],
+    hardware: [
+      {
+        qty: "2",
+        name: "Gas springs",
+        spec: `316 stainless, ${SP2.lbf} lbf (${newtons(SP2.lbf)} N), ${SP2.body}" extended and ${SP2.bodyClosed}" compressed, ${F(SP2.tubeD)} body, M6 ends`,
+        station: "DC2_GAS",
+        source: MC("4175T602"),
+        note: `$81.62 each. With the ball sockets: ${F(SP2.extended)} fully stretched, ${F(SP2.compressed)} fully compressed. 30 lbf is the next size up.`,
+      },
+      {
+        qty: "4",
+        name: "Ball sockets",
+        spec: "316 stainless, M6 thread, for 10 mm balls",
+        station: "DC2_GAS",
+        source: MC("9424K62"),
+        note: `$5.71 each. Each adds ${SP2.socketReach}" from the spring's end to the ball center.`,
+      },
+      {
+        qty: "2",
+        name: "Ball stud plates",
+        spec: `Stainless triangle plate, ${F(HW2.plate.w)} × ${F(HW2.plate.h)}, 10 mm ball ${HW2.plate.height}" off the face`,
+        station: "DC2_GAS",
+        source: MC("9512K11"),
+        note: "$7.27 each. Box ends, one on each side wall.",
+      },
+      {
+        qty: "2",
+        name: "Ball stud brackets",
+        spec: `Stainless 90° bracket, ${F(HW2.bracket.w)} × ${F(HW2.bracket.leg)}, 10 mm ball`,
+        station: "DC2_LID",
+        source: MC("9512K12"),
+        note: `$9.33 each. Lid ends, under the backer. Drawn with the ball ${HW2.bracket.ballDown}" below the backer; check this on the part.`,
+      },
+      {
+        qty: "1 pr",
+        name: "Hinges",
+        spec: `Solid brass ball-tip butt hinges, ${F(HW2.hinge.len)} × ${F(HW2.hinge.openW)}, ${F(HW2.hinge.knuckleD)} knuckle`,
+        station: "DC2_HINGE",
+        source: {
+          vendor: "House of Antique Hardware",
+          part: "RS-08DH-CHA2517X",
+          url: "https://houseofantiquehardware.com/ball-tip-cabinet-hinge-pair-212134",
+        },
+        note: "$30.99–$37.99 a pair. Leaves listed 1/8\" thick, likely 3/32\"; measure them before cutting the mortises.",
+      },
+      {
+        qty: "6",
+        name: "Hinge screws, lid",
+        spec: "Brass flat-head wood screws, #6 × 1/2\"",
+        station: "DC2_HINGE",
+        note: "The hinges come with #6 × 3/4\". Use those in the box leaves only: in the lid leaves they would come out through the frame's face.",
+      },
+      {
+        qty: "4",
+        name: "Boss screws",
+        spec: "Brass button head, 5/16\"-18 × 5/8\", 3/16\" hex drive",
+        station: "DC2_LID",
+        source: MC("97715A224"),
+        note: `Pack of 5, $9.28. About ${F(bossThread)} of thread in each boss. A slotted round head comes only 1/2" long (92453A578).`,
+      },
+      {
+        qty: "4",
+        name: "Boss screw washers",
+        spec: "Brass, for 5/16\" screws, 3/4\" OD",
+        station: "DC2_LID",
+        source: MC("92916A395"),
+        note: "Pack of 50, $19.86.",
+      },
+      {
+        qty: "6",
+        name: "Backer screws",
+        spec: "Brass slotted flat-head wood screws, #6 × 5/8\"",
+        station: "DC2_LID",
+        source: MC("92406A150"),
+        note: `Pack of 100, $20.32. Through the ${F(DC02.backer.t)} backer, ${F(0.625 - DC02.backer.t)} into the frame's ledge.`,
+      },
+      {
+        qty: "12",
+        name: "Plate and bracket screws",
+        spec: "Stainless pan-head wood screws, #8: six × 5/8\" for the plates, six × 3/8\" for the brackets",
+        station: "DC2_GAS",
+        note: "The plates screw through the felt into the side walls. The bracket screws stay inside the backer.",
+      },
+      {
+        qty: "1 yd",
+        name: "Navy wool felt",
+        spec: `100% merino wool felt, ${F(DC02.felt.t)}, Navy Blue, 36" wide`,
+        station: "DC2_INSIDE",
+        source: { vendor: "Judith M", part: "Navy Blue 100% WoolFelt", url: "https://judithm.com/product/navy-blue-100-woolfelt/" },
+        note: `The floor and four walls need about ${Math.ceil(dims2.feltArea / 10) * 10} sq in. They fit one 36" × 36" piece.`,
+      },
+      {
+        qty: "1",
+        name: "Spray adhesive",
+        spec: "Rated for felt on wood",
+        station: "DC2_INSIDE",
+        note: "3M Super 77 is a common choice. Its page was not checked.",
+      },
+    ],
+    caption: "Wood and felt drawn, not scanned",
+    matl: "walnut",
+  },
+};
+
+function DisplayStage({
+  candidate,
+  station,
+  nonce,
+  status,
+  onStatus,
+  onSelect,
+  lidCmd,
+  lidDeg,
+  onLid,
+  onToggleLid,
+}: {
+  candidate: CandidateId;
+  station: string;
+  nonce: number;
+  status: DisplayStatus;
+  onStatus: (s: DisplayStatus) => void;
+  onSelect: (id: string) => void;
+  lidCmd: { deg: number; nonce: number };
+  lidDeg: number;
+  onLid: (deg: number) => void;
+  onToggleLid: () => void;
+}) {
+  const opening = lidCmd.deg > 0;
+  return (
+    <>
+      <DisplayViewer
+        params={params}
+        tMax={tMax}
+        candidate={candidate}
+        stationId={station}
+        stationNonce={nonce}
+        lid={lidCmd}
+        onStatus={onStatus}
+        onLid={onLid}
+      />
+
+      <div className="pointer-events-none absolute left-2 top-2 max-w-[60%] sm:left-4 sm:top-4">
+        <div className="text-[9px] font-bold uppercase tracking-[0.22em] text-[#a8c9f0]/80">{DISPLAY_STATIONS[station]?.label}</div>
+        <div className="mt-1 hidden rounded border border-[#FFCB05]/50 bg-[#001c38]/85 px-2.5 py-1.5 backdrop-blur-sm sm:block">
+          <div className="font-[family-name:var(--font-plaque-mono)] text-[10px] text-[#FFCB05]/80">{CANDIDATES[candidate].short}</div>
+          <div className="text-[11px] font-bold uppercase tracking-wider sm:text-xs">{CANDIDATES[candidate].name}</div>
+        </div>
+        {candidate === "DC02" && status === "ready" && (
+          <div className="pointer-events-auto mt-1.5 flex items-center gap-1.5">
+            <button
+              onClick={onToggleLid}
+              aria-pressed={opening}
+              className="flex items-center gap-1.5 rounded border border-[#FFCB05] bg-[#001c38]/85 px-2.5 py-1 text-[10px] font-bold uppercase tracking-[0.14em] text-[#FFCB05] backdrop-blur-sm transition hover:bg-[#FFCB05] hover:text-[#00274C]"
+            >
+              <svg viewBox="0 0 12 12" className="h-2.5 w-2.5" aria-hidden="true">
+                <path d={opening ? "M2 4l4 4 4-4" : "M2 8l4-4 4 4"} fill="none" stroke="currentColor" strokeWidth="1.8" />
+              </svg>
+              {opening ? "Close lid" : "Open lid"}
+            </button>
+            <span className="rounded bg-[#001c38]/85 px-1.5 py-1 font-[family-name:var(--font-plaque-mono)] text-[10px] text-[#a8c9f0]">
+              Lid {String(lidDeg).padStart(2, "\u2007")}°
+            </span>
+          </div>
+        )}
+      </div>
+
+      <div className="absolute right-2 top-2 flex flex-col items-end gap-1 sm:right-4 sm:top-4">
+        <div className="pointer-events-none max-w-[300px] rounded bg-[#001c38]/85 px-1.5 py-0.5 text-right text-[9px] font-bold uppercase leading-snug tracking-[0.16em] text-[#a8c9f0]/85">
+          {status === "error" ? (
+            "Display did not load"
+          ) : status === "ready" ? (
+            <>
+              {CONTENT[candidate].caption}
+              <span className="hidden sm:inline"> · bronze from the 3D scans</span>
+            </>
+          ) : (
+            "Loading display…"
+          )}
+        </div>
+        <div className="pointer-events-none hidden text-[9px] font-bold uppercase tracking-[0.2em] text-white/35 lg:block">
+          Drag to orbit · Scroll to zoom · Right-drag to pan
+        </div>
+      </div>
+
+      <div className="absolute bottom-2 left-2 flex gap-1.5 sm:bottom-4 sm:left-4">
+        {DISPLAY_VIEWS[candidate].map(({ id, label }) => (
+          <button
+            key={id}
+            onClick={() => onSelect(id)}
+            className={`rounded border px-2.5 py-1 text-[10px] font-bold uppercase tracking-[0.14em] transition ${
+              station === id
+                ? "border-[#FFCB05] bg-[#FFCB05] text-[#00274C]"
+                : "border-[#a8c9f0]/35 bg-[#001c38]/80 text-white/80 hover:border-[#FFCB05]/70"
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+        <button
+          onClick={() => onSelect(station)}
+          title="Fly back to this view"
+          className="rounded border border-[#a8c9f0]/35 bg-[#001c38]/80 px-2.5 py-1 text-[10px] font-bold uppercase tracking-[0.14em] text-white/80 transition hover:border-[#FFCB05]/70"
+        >
+          Re-center
+        </button>
+      </div>
+
+      <div className="pointer-events-none absolute bottom-4 right-4 hidden border border-[#a8c9f0]/30 bg-[#001c38]/70 font-[family-name:var(--font-plaque-mono)] text-[9px] uppercase leading-relaxed tracking-wider text-[#a8c9f0]/70 lg:block">
+        <div className="border-b border-[#a8c9f0]/20 px-2 py-1 text-[#FFCB05]/80">{CANDIDATES[candidate].name}</div>
+        <div className="grid grid-cols-2">
+          <span className="border-r border-[#a8c9f0]/20 px-2 py-0.5">Units: in</span>
+          <span className="px-2 py-0.5">Scale: NTS</span>
+          <span className="border-r border-t border-[#a8c9f0]/20 px-2 py-0.5">Mat&apos;l: {CONTENT[candidate].matl}</span>
+          <span className="border-t border-[#a8c9f0]/20 px-2 py-0.5">Draft</span>
+        </div>
+      </div>
+    </>
+  );
+}
+
+function HardwareList({ items, station, onSelect }: { items: HardwareItem[]; station: string; onSelect: (id: string) => void }) {
+  const [copied, setCopied] = useState(false);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(hardwareText(items));
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1600);
+    } catch {
+      setCopied(false);
+    }
+  };
+  return (
+    <section>
+      <PanelHeading title="Hardware list" subtitle="Candidate parts · confirm sizes before ordering" />
+      <FadeIn>
+        {items.map((h) => (
+          <div
+            key={h.name}
+            onClick={() => onSelect(h.station)}
+            className={`cursor-pointer border-l-2 px-4 py-2.5 transition-colors ${
+              station === h.station ? "border-[#FFCB05] bg-[#00305c]" : "border-transparent hover:bg-[#002547]"
+            }`}
+          >
+            <div className="flex items-baseline gap-3">
+              <span className="w-8 flex-none font-[family-name:var(--font-plaque-mono)] text-[12px] text-[#FFCB05]">{h.qty}</span>
+              <span className="min-w-0 flex-1 text-[11px] font-bold uppercase tracking-wider text-white/85">{h.name}</span>
+            </div>
+            <div className="pl-11">
+              <p className="mt-0.5 text-[11px] leading-snug text-white/60">{h.spec}</p>
+              {h.source && (
+                <a
+                  href={h.source.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={(e) => e.stopPropagation()}
+                  className="mt-0.5 inline-block font-[family-name:var(--font-plaque-mono)] text-[11px] text-[#a8c9f0] underline decoration-[#a8c9f0]/40 underline-offset-2 hover:text-white"
+                >
+                  {h.source.vendor} · {h.source.part} ↗
+                </a>
+              )}
+              {h.note && <p className="mt-0.5 text-[11px] leading-snug text-white/40">{h.note}</p>}
+            </div>
+          </div>
+        ))}
+        <div className="px-4 py-3">
+          <button
+            onClick={copy}
+            className="rounded border border-[#a8c9f0]/35 px-2.5 py-1 text-[10px] font-bold uppercase tracking-[0.14em] text-white/80 transition hover:border-[#FFCB05]/70"
+          >
+            {copied ? "Copied" : "Copy list"}
+          </button>
+          <span className="ml-2 text-[10px] text-white/35">Prices as listed, December 2026. Pastes into a spreadsheet.</span>
+        </div>
+      </FadeIn>
+    </section>
+  );
+}
+
+function PanelHeading({ title, subtitle }: { title: string; subtitle: string }) {
+  return (
+    <div className="sticky top-0 z-10 border-b border-t border-[#a8c9f0]/15 bg-[#00274C]/95 px-4 py-2 backdrop-blur">
+      <h2 className="text-xs font-bold uppercase tracking-[0.2em] text-[#FFCB05]">{title}</h2>
+      <p className="text-[10px] font-bold uppercase tracking-[0.12em] text-white/40">{subtitle}</p>
+    </div>
+  );
+}
+
+function DisplayPanel({ candidate, station, onSelect }: { candidate: CandidateId; station: string; onSelect: (id: string) => void }) {
+  const c = CONTENT[candidate];
+  const meta = CANDIDATES[candidate];
+  return (
+    <>
+      <FadeIn className="border-b border-[#a8c9f0]/15 px-4 py-4">
+        <div className="text-[10px] font-bold uppercase tracking-[0.28em] text-[#FFCB05]">{meta.name}</div>
+        <div className="mt-1.5 h-px w-10 bg-[#FFCB05]/60" />
+        <h2 className="mt-2 text-base font-bold uppercase tracking-[0.12em]">{c.title}</h2>
+        <p className="mt-2 text-[13px] leading-relaxed text-white/75">{c.lead}</p>
+        <p className="mt-2 text-[11px] leading-relaxed text-white/50">{c.note}</p>
+      </FadeIn>
+
+      <FadeIn className="grid grid-cols-3 gap-px border-b border-[#a8c9f0]/15 bg-[#a8c9f0]/10">
+        {c.tiles.map(([label, value]) => (
+          <div key={label} className="bg-[#001c38] px-3 py-2.5">
+            <div className="text-[9px] font-bold uppercase tracking-[0.18em] text-white/45">{label}</div>
+            <div className="mt-0.5 font-[family-name:var(--font-plaque-mono)] text-sm font-semibold text-[#FFCB05]">{value}</div>
+          </div>
+        ))}
+      </FadeIn>
+
+      <section>
+        <PanelHeading title="Materials" subtitle={c.materialsSub} />
+        <FadeIn className="divide-y divide-[#a8c9f0]/10">
+          {c.materials.map((m) => (
+            <div key={m.name} className="flex items-center gap-3 px-4 py-2.5">
+              <span className="h-5 w-5 flex-none rounded-sm border border-white/15" style={{ backgroundColor: m.swatch }} />
+              <div className="min-w-0">
+                <div className="text-[12px] font-bold uppercase tracking-wider">{m.name}</div>
+                <div className="text-[11px] text-white/50">{m.note}</div>
+              </div>
+            </div>
+          ))}
+        </FadeIn>
+      </section>
+
+      {c.cutList.map((g) => {
+        const active = station === g.station;
+        return (
+          <section key={g.id}>
+            <PanelHeading title={`Cut list · ${g.title}`} subtitle={g.subtitle} />
+            <FadeIn>
+              <div
+                onClick={() => onSelect(g.station)}
+                className={`cursor-pointer border-l-2 transition-colors ${
+                  active ? "border-[#FFCB05] bg-[#00305c]" : "border-transparent hover:bg-[#002547]"
+                }`}
+              >
+                {g.rows.map((r) => (
+                  <div key={r.label} className="px-4 py-2">
+                    <div className="flex items-baseline gap-3">
+                      <span className="min-w-0 flex-1 truncate text-[11px] font-bold uppercase tracking-wider text-white/80">{r.label}</span>
+                      <span className="flex-none font-[family-name:var(--font-plaque-mono)] text-[12px] text-[#FFCB05]">{r.value}</span>
+                    </div>
+                    {r.note && <p className="mt-0.5 text-[11px] leading-snug text-white/45">{r.note}</p>}
+                  </div>
+                ))}
+              </div>
+            </FadeIn>
+          </section>
+        );
+      })}
+
+      {c.hardware && <HardwareList items={c.hardware} station={station} onSelect={onSelect} />}
+
+      <section>
+        <PanelHeading title="Why this design" subtitle="Decisions made in review" />
+        <FadeIn className="divide-y divide-[#a8c9f0]/10">
+          {c.decisions.map(([title, text]) => (
+            <div key={title} className="px-4 py-2.5">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-[#a8c9f0]">{title}</div>
+              <p className="mt-0.5 text-[12px] leading-snug text-white/70">{text}</p>
+            </div>
+          ))}
+        </FadeIn>
+      </section>
+
+      <FadeIn className="border-t border-[#a8c9f0]/15 px-4 py-5">
+        <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-white/35">
+          {meta.name} · Drafted {meta.drafted} · Designed with Claude
+        </p>
+      </FadeIn>
+    </>
   );
 }
 
